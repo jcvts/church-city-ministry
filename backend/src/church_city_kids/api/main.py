@@ -403,6 +403,13 @@ def register_child_endpoint(
 
         session.commit()
 
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
     except Exception:
         session.rollback()
         raise

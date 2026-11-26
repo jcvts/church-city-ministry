@@ -1,6 +1,7 @@
 
 import { useState, type FormEvent } from 'react'
 import './App.css'
+import CheckIn from './CheckIn'
 import CreateService from './CreateService'
 import RecurringServices from './RecurringServices'
 import ServiceSelection, { type Service } from './ServiceSelection'
@@ -105,30 +106,12 @@ if (accessToken) {
   if (selectedService) {
     if (selectedSession) {
       return (
-        <main className="login-page">
-          <section className="login-card">
-            <header className="login-header">
-              <img
-                src="/kids-logo.jpeg"
-                alt="Church City Kids"
-                className="login-logo"
-              />
-              <h1>{selectedSession.name}</h1>
-              <p>
-                Sessão selecionada: {selectedSession.min_age_years}–
-                {selectedSession.max_age_years} anos
-              </p>
-            </header>
-
-            <button
-              type="button"
-              className="login-button"
-              onClick={() => setSelectedSession(null)}
-            >
-              Voltar às sessões
-            </button>
-          </section>
-        </main>
+        <CheckIn
+          accessToken={accessToken}
+          service={selectedService}
+          session={selectedSession}
+          onBack={() => setSelectedSession(null)}
+        />
       )
     }
 

@@ -271,7 +271,7 @@ def test_register_child(
 
     assert guardian is not None
     assert guardian.full_name == "Ana Silva"
-    assert guardian.phone == "82999999999"
+    assert guardian.phone == "+5582999999999"
 
 
 def test_list_children_returns_matching_children(

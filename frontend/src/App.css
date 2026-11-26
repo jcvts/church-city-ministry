@@ -638,3 +638,144 @@
     transition: none;
   }
 }
+
+/* Check-in */
+
+.checkin-content {
+  max-width: 900px;
+}
+
+.checkin-panel {
+  margin-bottom: 28px;
+  padding: 28px;
+  background: #fff;
+  border: 1px solid #e5e2eb;
+  border-radius: 14px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 3%);
+}
+
+.checkin-panel h2 {
+  margin: 0 0 10px;
+  font-size: 1.3rem;
+}
+
+.checkin-panel > p {
+  color: #666;
+  line-height: 1.5;
+}
+
+.checkin-search {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin-top: 24px;
+}
+
+.checkin-search .form-field {
+  flex: 1;
+}
+
+.checkin-search .login-button {
+  width: auto;
+  min-width: 130px;
+  margin: 0;
+}
+
+.checkin-child-list,
+.checkin-attendance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.checkin-child,
+.checkin-attendance-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #e5e2eb;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.checkin-child > div,
+.checkin-attendance-list > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.checkin-child span,
+.checkin-attendance-list span {
+  color: #666;
+  font-size: 13px;
+}
+
+.checkin-child .login-button {
+  width: auto;
+  min-width: 110px;
+  margin: 0;
+}
+
+.checkin-present {
+  color: #217a3c !important;
+  font-weight: 600;
+}
+
+.checkin-register-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid #e5e2eb;
+}
+
+.checkin-register-link p {
+  margin: 0;
+  font-weight: 600;
+}
+
+.checkin-notice {
+  padding: 14px 18px;
+  border: 1px solid #cce8d3;
+  border-radius: 8px;
+  background: #edf8f0;
+  color: #217a3c;
+  line-height: 1.5;
+}
+
+.checkin-panel .service-form {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid #e5e2eb;
+}
+
+@media (max-width: 600px) {
+  .checkin-panel {
+    padding: 20px;
+  }
+
+  .checkin-search {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .checkin-search .login-button {
+    width: 100%;
+  }
+
+  .checkin-child,
+  .checkin-register-link {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .checkin-child .login-button {
+    width: 100%;
+  }
+}

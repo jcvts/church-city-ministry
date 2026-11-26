@@ -3,6 +3,8 @@ from datetime import date
 from typing import Protocol
 from uuid import UUID
 
+import phonenumbers
+
 from church_city_kids.domain.people import (
     Child,
     ChildGuardian,
@@ -47,7 +49,7 @@ def register_child(
     guardian = Guardian(
         family_id=family.id,
         full_name=request.guardian_name,
-        phone=request.guardian_phone,
+        phone=normalize_guardian_phone(request.guardian_phone),
     )
 
     child = Child(
@@ -72,4 +74,22 @@ def register_child(
         family_id=family.id,
         child_id=child.id,
         guardian_id=guardian.id,
+    )
+
+
+def normalize_guardian_phone(phone: str | None) -> str | None:
+    if phone is None or not phone.strip():
+        return None
+
+    try:
+        parsed = phonenumbers.parse(phone, "BR")
+    except phonenumbers.NumberParseException as exc:
+        raise ValueError("Invalid guardian phone number") from exc
+
+    if not phonenumbers.is_valid_number(parsed):
+        raise ValueError("Invalid guardian phone number")
+
+    return phonenumbers.format_number(
+        parsed,
+        phonenumbers.PhoneNumberFormat.E164,
     )

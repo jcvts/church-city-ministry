@@ -352,3 +352,10 @@ class UpdateRecurringServiceScheduleBody(BaseModel):
     starts_at: time | None = None
     ends_at: time | None = None
     is_active: bool | None = None
+
+
+class ListPagerResponse(BaseModel):
+    id: UUID
+    code: str
+    is_active: bool
+    assigned_family_id: UUID | None

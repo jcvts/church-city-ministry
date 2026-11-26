@@ -43,6 +43,7 @@ from church_city_kids.api.schemas import (
     CreateVolunteerBody,
     CreateVolunteerResponse,
     GuardianDetailResponse,
+    ListPagerResponse,
     ListUserResponse,
     ListVolunteerAssignmentResponse,
     ListVolunteerResponse,
@@ -140,6 +141,12 @@ from church_city_kids.application.get_guardian_details import (
 from church_city_kids.application.list_children import list_children
 from church_city_kids.application.list_families import list_families
 from church_city_kids.application.list_guardians import list_guardians
+from church_city_kids.application.list_pagers import (
+    ServiceNotFoundError as ListPagersServiceNotFoundError,
+)
+from church_city_kids.application.list_pagers import (
+    list_pagers,
+)
 from church_city_kids.application.list_rooms import list_rooms
 from church_city_kids.application.list_service_attendances import (
     list_service_attendances,
@@ -263,6 +270,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyListChildrenRepository,
     SqlAlchemyListFamiliesRepository,
     SqlAlchemyListGuardiansRepository,
+    SqlAlchemyListPagersRepository,
     SqlAlchemyListRoomsRepository,
     SqlAlchemyListVolunteerAssignmentsRepository,
     SqlAlchemyManageSessionRepository,
@@ -978,6 +986,40 @@ def list_service_volunteers_endpoint(
             role=item.role,
         )
         for item in assignments
+    ]
+
+
+@app.get(
+    "/api/services/{service_id}/pagers",
+    response_model=list[ListPagerResponse],
+    status_code=status.HTTP_200_OK,
+)
+def list_service_pagers_endpoint(
+    service_id: UUID,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_bearer_token),
+) -> list[ListPagerResponse]:
+    repository = SqlAlchemyListPagersRepository(db_session)
+
+    try:
+        pagers = list_pagers(
+            repository,
+            service_id=service_id,
+        )
+    except ListPagersServiceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Service not found",
+        ) from exc
+
+    return [
+        ListPagerResponse(
+            id=pager.id,
+            code=pager.code,
+            is_active=pager.is_active,
+            assigned_family_id=pager.assigned_family_id,
+        )
+        for pager in pagers
     ]
 
 

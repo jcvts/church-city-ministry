@@ -29,6 +29,8 @@ from church_city_kids.infrastructure.persistence.models import (
     FamilyModel,
     GuardianModel,
     MinistrySettingsModel,
+    PagerAssignmentModel,
+    PagerModel,
     RecurringServiceScheduleModel,
     RoomModel,
     ServiceModel,
@@ -166,6 +168,22 @@ def create_authorized_guardian(
     session.commit()
 
     return guardian_id
+
+
+def create_pager_test_service(session: Session) -> UUID:
+    service_id = uuid4()
+
+    session.add(
+        ServiceModel(
+            id=service_id,
+            name="Sunday Service",
+            starts_at=datetime(2026, 10, 17, 9, 0),
+            ends_at=datetime(2026, 10, 17, 12, 0),
+        )
+    )
+    session.commit()
+
+    return service_id
 
 
 @pytest.fixture
@@ -7797,3 +7815,175 @@ def test_list_services_handles_concurrent_recurring_generation(
     assert len(persisted_sessions) == 1
     assert persisted_sessions[0].service_id == service.id
     assert persisted_sessions[0].room_id == room_id
+
+
+@pytest.mark.parametrize("role", ["admin", "volunteer"])
+def test_list_service_pagers_returns_empty_list(
+    api_client: tuple[TestClient, Session],
+    role: str,
+) -> None:
+    client, verification_session = api_client
+
+    service_id = create_pager_test_service(verification_session)
+    headers = create_authenticated_headers(
+        verification_session,
+        role=role,
+    )
+
+    response = client.get(
+        f"/api/services/{service_id}/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_list_service_pagers_returns_ordered_pagers_with_assignments(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    service_id = create_pager_test_service(verification_session)
+    headers = create_authenticated_headers(verification_session)
+
+    family_id = uuid4()
+    available_pager_id = uuid4()
+    assigned_pager_id = uuid4()
+    inactive_pager_id = uuid4()
+    released_pager_id = uuid4()
+
+    verification_session.add(
+        FamilyModel(
+            id=family_id,
+            is_active=True,
+        )
+    )
+
+    verification_session.add_all(
+        [
+            PagerModel(
+                id=released_pager_id,
+                code="004",
+                is_active=True,
+            ),
+            PagerModel(
+                id=inactive_pager_id,
+                code="003",
+                is_active=False,
+            ),
+            PagerModel(
+                id=assigned_pager_id,
+                code="002",
+                is_active=True,
+            ),
+            PagerModel(
+                id=available_pager_id,
+                code="001",
+                is_active=True,
+            ),
+        ]
+    )
+    verification_session.flush()
+
+    verification_session.add_all(
+        [
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=assigned_pager_id,
+                family_id=family_id,
+                service_id=service_id,
+                assigned_at=datetime(2026, 10, 17, 9, 0),
+                released_at=None,
+            ),
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=released_pager_id,
+                family_id=family_id,
+                service_id=service_id,
+                assigned_at=datetime(2026, 10, 17, 8, 30),
+                released_at=datetime(2026, 10, 17, 8, 45),
+            ),
+        ]
+    )
+    verification_session.commit()
+
+    response = client.get(
+        f"/api/services/{service_id}/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": str(available_pager_id),
+            "code": "001",
+            "is_active": True,
+            "assigned_family_id": None,
+        },
+        {
+            "id": str(assigned_pager_id),
+            "code": "002",
+            "is_active": True,
+            "assigned_family_id": str(family_id),
+        },
+        {
+            "id": str(inactive_pager_id),
+            "code": "003",
+            "is_active": False,
+            "assigned_family_id": None,
+        },
+        {
+            "id": str(released_pager_id),
+            "code": "004",
+            "is_active": True,
+            "assigned_family_id": None,
+        },
+    ]
+
+
+def test_list_service_pagers_returns_404_for_missing_service(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(verification_session)
+
+    response = client.get(
+        f"/api/services/{uuid4()}/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": "Service not found",
+    }
+
+
+def test_list_service_pagers_requires_authentication(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    service_id = create_pager_test_service(verification_session)
+
+    response = client.get(
+        f"/api/services/{service_id}/pagers",
+    )
+
+    assert response.status_code == 401
+
+
+def test_list_service_pagers_rejects_invalid_service_id(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(verification_session)
+
+    response = client.get(
+        "/api/services/invalid-uuid/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 422

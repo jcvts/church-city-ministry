@@ -28,6 +28,9 @@ from church_city_kids.application.list_families import ListFamiliesRepository
 from church_city_kids.application.list_guardians import (
     ListGuardiansRepository,
 )
+from church_city_kids.application.list_pagers import (
+    ListPagersRepository,
+)
 from church_city_kids.application.list_rooms import ListRoomsRepository
 from church_city_kids.application.list_service_attendances import (
     ServiceAttendanceItem,
@@ -45,6 +48,7 @@ from church_city_kids.application.remove_volunteer_assignment import (
 )
 from church_city_kids.application.update_room import UpdateRoomRepository
 from church_city_kids.domain.attendance import Attendance
+from church_city_kids.domain.pager import Pager
 from church_city_kids.domain.people import (
     Child,
     ChildGuardian,
@@ -69,6 +73,8 @@ from church_city_kids.infrastructure.persistence.models import (
     FamilyModel,
     GuardianModel,
     MinistrySettingsModel,
+    PagerAssignmentModel,
+    PagerModel,
     RoomModel,
     ServiceModel,
     SessionModel,
@@ -1442,3 +1448,43 @@ class SqlAlchemyRemoveVolunteerAssignmentRepository(
 
         if model is not None:
             self._session.delete(model)
+
+
+class SqlAlchemyListPagersRepository(ListPagersRepository):
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def service_exists(self, service_id: UUID) -> bool:
+        return self._session.get(ServiceModel, service_id) is not None
+
+    def list_for_service(
+        self,
+        service_id: UUID,
+    ) -> list[tuple[Pager, UUID | None]]:
+        statement = (
+            select(
+                PagerModel,
+                PagerAssignmentModel.family_id,
+            )
+            .outerjoin(
+                PagerAssignmentModel,
+                (PagerAssignmentModel.pager_id == PagerModel.id)
+                & (PagerAssignmentModel.service_id == service_id)
+                & (PagerAssignmentModel.released_at.is_(None)),
+            )
+            .order_by(PagerModel.code.asc())
+        )
+
+        results = self._session.execute(statement).all()
+
+        return [
+            (
+                Pager(
+                    id=pager_model.id,
+                    code=pager_model.code,
+                    is_active=pager_model.is_active,
+                ),
+                family_id,
+            )
+            for pager_model, family_id in results
+        ]

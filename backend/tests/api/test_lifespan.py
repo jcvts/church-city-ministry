@@ -1,4 +1,5 @@
 import sqlite3
+from collections.abc import Generator
 from datetime import date, time
 from pathlib import Path
 from unittest.mock import Mock
@@ -20,6 +21,36 @@ from church_city_kids.infrastructure.persistence.models import (
     ServiceModel,
     SessionModel,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_lifespan_resources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[None, None, None]:
+    database_path = tmp_path / "lifespan.db"
+    engine = create_sqlite_engine(database_path)
+    Base.metadata.create_all(engine)
+
+    monkeypatch.setattr(
+        "church_city_kids.api.main.engine",
+        engine,
+    )
+
+    monkeypatch.setenv(
+        "CHURCH_CITY_KIDS_DB_PATH",
+        str(database_path),
+    )
+
+    monkeypatch.setenv(
+        "CHURCH_CITY_JWT_SECRET_KEY",
+        "test-only-jwt-secret-key-at-least-32-bytes",
+    )
+
+    try:
+        yield
+    finally:
+        engine.dispose()
 
 
 def test_lifespan_starts_and_stops_backup_manager() -> None:

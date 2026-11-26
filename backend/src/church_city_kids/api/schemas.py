@@ -185,6 +185,7 @@ class LoginBody(BaseModel):
 class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    role: Literal["admin", "volunteer"]
 
 
 class UpdateMinistrySettingsBody(BaseModel):
@@ -308,7 +309,9 @@ class ListVolunteerAssignmentResponse(BaseModel):
 
 class CreateRecurringServiceScheduleBody(BaseModel):
     name: str | None = None
-    weekday: int = Field(ge=0, le=6)
+    frequency: Literal["daily", "weekly", "monthly"] = "weekly"
+    start_date: date | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
     starts_at: time
     ends_at: time
 
@@ -316,11 +319,35 @@ class CreateRecurringServiceScheduleBody(BaseModel):
     def validate_schedule(self) -> Self:
         if self.ends_at <= self.starts_at:
             raise ValueError("End time must be after start time")
+
+        if self.frequency == "weekly":
+            if self.start_date is not None:
+                derived_weekday = self.start_date.weekday()
+
+                if self.weekday is not None and self.weekday != derived_weekday:
+                    raise ValueError("Weekday must match the start date")
+
+                self.weekday = derived_weekday
+
+            elif self.weekday is None:
+                raise ValueError("Weekly recurrence requires a start date or weekday")
+
+        else:
+            if self.start_date is None:
+                raise ValueError(
+                    "Start date is required for daily and monthly recurrence"
+                )
+
+            if self.weekday is not None:
+                raise ValueError("Weekday is only applicable to weekly recurrence")
+
         return self
 
 
 class UpdateRecurringServiceScheduleBody(BaseModel):
     name: str | None = None
+    frequency: Literal["daily", "weekly", "monthly"] | None = None
+    start_date: date | None = None
     weekday: int | None = Field(default=None, ge=0, le=6)
     starts_at: time | None = None
     ends_at: time | None = None

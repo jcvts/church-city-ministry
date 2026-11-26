@@ -1,4 +1,5 @@
 """Create the initial Church City Kids administrator."""
+
 import getpass
 from uuid import uuid4
 
@@ -100,7 +101,7 @@ def main() -> None:
 
                 if key_created:
                     print("JWT secret key created successfully.")
-            
+
             else:
                 print("JWT secret key already exists.")
 

@@ -95,3 +95,102 @@ def test_generating_same_date_twice_does_not_duplicate_services() -> None:
 
     assert len(repository.added_services) == 1
     assert len(repository.added_sessions) == 2
+
+
+def test_daily_recurrence_starts_on_configured_date() -> None:
+    repository = FakeRecurringServiceRepository(rooms=[])
+    schedule = RecurringServiceSchedule(
+        id=10,
+        frequency="daily",
+        start_date=date(2026, 11, 10),
+        weekday=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+    )
+
+    generate_recurring_services(date(2026, 11, 9), [schedule], repository)
+    assert len(repository.added_services) == 0
+
+    generate_recurring_services(date(2026, 11, 10), [schedule], repository)
+    generate_recurring_services(date(2026, 11, 11), [schedule], repository)
+
+    assert len(repository.added_services) == 2
+
+
+def test_weekly_recurrence_respects_start_date() -> None:
+    repository = FakeRecurringServiceRepository(rooms=[])
+    schedule = RecurringServiceSchedule(
+        id=11,
+        frequency="weekly",
+        start_date=date(2026, 11, 15),
+        weekday=6,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+    )
+
+    generate_recurring_services(date(2026, 11, 8), [schedule], repository)
+    generate_recurring_services(date(2026, 11, 15), [schedule], repository)
+    generate_recurring_services(date(2026, 11, 16), [schedule], repository)
+
+    assert len(repository.added_services) == 1
+    assert repository.added_services[0].starts_at.date() == date(2026, 11, 15)
+
+
+def test_monthly_recurrence_skips_months_without_day() -> None:
+    repository = FakeRecurringServiceRepository(rooms=[])
+    schedule = RecurringServiceSchedule(
+        id=12,
+        frequency="monthly",
+        start_date=date(2027, 1, 31),
+        weekday=None,
+        day_of_month=31,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+    )
+
+    generate_recurring_services(date(2027, 1, 31), [schedule], repository)
+    generate_recurring_services(date(2027, 2, 28), [schedule], repository)
+    generate_recurring_services(date(2027, 3, 31), [schedule], repository)
+
+    assert [service.starts_at.date() for service in repository.added_services] == [
+        date(2027, 1, 31),
+        date(2027, 3, 31),
+    ]
+
+
+def test_daily_recurrence_does_not_duplicate_occurrences() -> None:
+    repository = FakeRecurringServiceRepository(rooms=[])
+    schedule = RecurringServiceSchedule(
+        id=13,
+        frequency="daily",
+        start_date=date(2026, 11, 10),
+        weekday=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+    )
+
+    target_date = date(2026, 11, 10)
+
+    generate_recurring_services(target_date, [schedule], repository)
+    generate_recurring_services(target_date, [schedule], repository)
+
+    assert len(repository.added_services) == 1
+
+
+def test_monthly_recurrence_generates_on_february_29_in_leap_year() -> None:
+    repository = FakeRecurringServiceRepository(rooms=[])
+
+    schedule = RecurringServiceSchedule(
+        id=14,
+        frequency="monthly",
+        start_date=date(2028, 1, 29),
+        weekday=None,
+        day_of_month=29,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+    )
+
+    generate_recurring_services(date(2028, 2, 29), [schedule], repository)
+
+    assert len(repository.added_services) == 1
+    assert repository.added_services[0].starts_at.date() == date(2028, 2, 29)

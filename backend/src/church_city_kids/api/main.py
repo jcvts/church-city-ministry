@@ -1,10 +1,12 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
+from threading import Lock
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
@@ -150,6 +152,13 @@ from church_city_kids.application.list_volunteer_assignments import (
     list_volunteer_assignments,
 )
 from church_city_kids.application.list_volunteers import list_volunteers
+from church_city_kids.application.manage_session import (
+    SessionNotFoundError as ManageSessionNotFoundError,
+)
+from church_city_kids.application.manage_session import (
+    close_session,
+    open_session,
+)
 from church_city_kids.application.registration import (
     RegisterChildRequest,
     register_child,
@@ -219,9 +228,11 @@ from church_city_kids.domain.errors import (
     FamilyInactiveError,
     GuardianNotAuthorizedForPickupError,
     InvalidAgeRangeError,
+    InvalidSessionStatusTransitionError,
     RoomAlreadyAssignedInServiceError,
     RoomInactiveError,
     RoomNameAlreadyExistsError,
+    SessionHasActiveAttendancesError,
     SessionNotOpenError,
     VolunteerAlreadyAssignedInServiceError,
     VolunteerInactiveError,
@@ -254,6 +265,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyListGuardiansRepository,
     SqlAlchemyListRoomsRepository,
     SqlAlchemyListVolunteerAssignmentsRepository,
+    SqlAlchemyManageSessionRepository,
     SqlAlchemyMinistrySettingsRepository,
     SqlAlchemyRegistrationRepository,
     SqlAlchemyRemoveChildGuardianRepository,
@@ -271,45 +283,60 @@ from church_city_kids.infrastructure.security.config import get_jwt_secret_key
 from church_city_kids.infrastructure.security.jwt_tokens import JwtTokenService
 from church_city_kids.infrastructure.security.passwords import PasswordHasher
 
+_recurring_service_generation_lock = Lock()
+
+
+def generate_services_for_date(
+    db_session: Session,
+    target_date: date,
+) -> None:
+    schedules = db_session.scalars(
+        select(RecurringServiceScheduleModel).where(
+            RecurringServiceScheduleModel.is_active.is_(True),
+        )
+    ).all()
+
+    if not schedules:
+        return
+
+    recurring_schedules = [
+        RecurringServiceSchedule(
+            id=schedule.id,
+            name=schedule.name,
+            weekday=schedule.weekday,
+            starts_at=schedule.starts_at,
+            ends_at=schedule.ends_at,
+            frequency=schedule.frequency,
+            start_date=schedule.start_date,
+            day_of_month=schedule.day_of_month,
+        )
+        for schedule in schedules
+    ]
+
+    repository = SqlAlchemyCreateServiceRepository(db_session)
+
+    generate_recurring_services(
+        target_date,
+        recurring_schedules,
+        repository,
+    )
+
 
 def generate_todays_services(
     engine: Engine,
     target_date: date,
 ) -> None:
-    with Session(engine) as db_session:
-        schedules = db_session.scalars(
-            select(RecurringServiceScheduleModel).where(
-                RecurringServiceScheduleModel.is_active.is_(True),
-                RecurringServiceScheduleModel.weekday == target_date.weekday(),
-            )
-        ).all()
-
-        if not schedules:
-            return
-
-        recurring_schedules = [
-            RecurringServiceSchedule(
-                id=schedule.id,
-                name=schedule.name,
-                weekday=schedule.weekday,
-                starts_at=schedule.starts_at,
-                ends_at=schedule.ends_at,
-            )
-            for schedule in schedules
-        ]
-
-        repository = SqlAlchemyCreateServiceRepository(db_session)
-
-        try:
-            generate_recurring_services(
-                target_date,
-                recurring_schedules,
-                repository,
-            )
-            db_session.commit()
-        except Exception:
-            db_session.rollback()
-            raise
+    with _recurring_service_generation_lock:
+        with Session(engine) as db_session:
+            try:
+                generate_services_for_date(
+                    db_session,
+                    target_date,
+                )
+                db_session.commit()
+            except Exception:
+                db_session.rollback()
+                raise
 
 
 @asynccontextmanager
@@ -783,6 +810,24 @@ def list_services_endpoint(
     _auth: Annotated[User, Depends(require_bearer_token)],
     date_filter: Annotated[date | None, Query(alias="date")] = None,
 ) -> list[dict[str, str | None]]:
+    if date_filter == date.today():
+        with _recurring_service_generation_lock:
+            try:
+                generate_services_for_date(
+                    session,
+                    date_filter,
+                )
+                session.commit()
+            except RoomAgeRangeNotConfiguredError as exc:
+                session.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=str(exc),
+                ) from exc
+            except Exception:
+                session.rollback()
+                raise
+
     statement = select(ServiceModel)
 
     if date_filter is not None:
@@ -794,7 +839,10 @@ def list_services_endpoint(
             ServiceModel.starts_at < end,
         )
 
-    statement = statement.order_by(ServiceModel.starts_at, ServiceModel.id)
+    statement = statement.order_by(
+        ServiceModel.starts_at,
+        ServiceModel.id,
+    )
 
     services = session.scalars(statement).all()
 
@@ -1067,6 +1115,99 @@ def list_sessions_endpoint(
         }
         for item in sessions
     ]
+
+
+@app.post(
+    "/api/sessions/{session_id}/open",
+    status_code=status.HTTP_200_OK,
+)
+def open_session_endpoint(
+    session_id: UUID,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_bearer_token),
+) -> dict[str, str]:
+    repository = SqlAlchemyManageSessionRepository(db_session)
+
+    try:
+        result = open_session(
+            session_id=session_id,
+            repository=repository,
+        )
+
+        db_session.commit()
+
+    except ManageSessionNotFoundError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        ) from exc
+
+    except InvalidSessionStatusTransitionError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid session status transition",
+        ) from exc
+
+    except Exception:
+        db_session.rollback()
+        raise
+
+    return {
+        "session_id": str(result.session_id),
+        "status": result.status,
+    }
+
+
+@app.post(
+    "/api/sessions/{session_id}/close",
+    status_code=status.HTTP_200_OK,
+)
+def close_session_endpoint(
+    session_id: UUID,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_bearer_token),
+) -> dict[str, str]:
+    repository = SqlAlchemyManageSessionRepository(db_session)
+
+    try:
+        result = close_session(
+            session_id=session_id,
+            repository=repository,
+        )
+
+        db_session.commit()
+
+    except ManageSessionNotFoundError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        ) from exc
+
+    except SessionHasActiveAttendancesError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session has active attendances",
+        ) from exc
+
+    except InvalidSessionStatusTransitionError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid session status transition",
+        ) from exc
+
+    except Exception:
+        db_session.rollback()
+        raise
+
+    return {
+        "session_id": str(result.session_id),
+        "status": result.status,
+    }
 
 
 @app.post(
@@ -1363,6 +1504,24 @@ def check_out_child_endpoint(
     return CheckOutResponse(attendance_id=result.attendance_id)
 
 
+def _serialize_recurring_service_schedule(
+    schedule: RecurringServiceScheduleModel,
+) -> dict[str, object]:
+    return {
+        "id": schedule.id,
+        "name": schedule.name,
+        "frequency": schedule.frequency,
+        "start_date": (
+            schedule.start_date.isoformat() if schedule.start_date is not None else None
+        ),
+        "weekday": schedule.weekday,
+        "day_of_month": schedule.day_of_month,
+        "starts_at": schedule.starts_at.isoformat(),
+        "ends_at": schedule.ends_at.isoformat(),
+        "is_active": schedule.is_active,
+    }
+
+
 @app.get("/api/admin/recurring-services")
 def list_recurring_services_endpoint(
     db_session: Annotated[Session, Depends(get_db_session)],
@@ -1370,22 +1529,15 @@ def list_recurring_services_endpoint(
 ) -> list[dict[str, object]]:
     schedules = db_session.scalars(
         select(RecurringServiceScheduleModel).order_by(
+            RecurringServiceScheduleModel.frequency,
             RecurringServiceScheduleModel.weekday,
+            RecurringServiceScheduleModel.day_of_month,
             RecurringServiceScheduleModel.starts_at,
+            RecurringServiceScheduleModel.id,
         )
     ).all()
 
-    return [
-        {
-            "id": schedule.id,
-            "name": schedule.name,
-            "weekday": schedule.weekday,
-            "starts_at": schedule.starts_at.isoformat(),
-            "ends_at": schedule.ends_at.isoformat(),
-            "is_active": schedule.is_active,
-        }
-        for schedule in schedules
-    ]
+    return [_serialize_recurring_service_schedule(schedule) for schedule in schedules]
 
 
 @app.get("/api/admin/settings")
@@ -1442,7 +1594,14 @@ def create_recurring_service_schedule_endpoint(
 ) -> dict[str, object]:
     schedule = RecurringServiceScheduleModel(
         name=body.name,
+        frequency=body.frequency,
+        start_date=body.start_date,
         weekday=body.weekday,
+        day_of_month=(
+            body.start_date.day
+            if body.frequency == "monthly" and body.start_date is not None
+            else None
+        ),
         starts_at=body.starts_at,
         ends_at=body.ends_at,
         is_active=True,
@@ -1456,14 +1615,7 @@ def create_recurring_service_schedule_endpoint(
         db_session.rollback()
         raise
 
-    return {
-        "id": schedule.id,
-        "name": schedule.name,
-        "weekday": schedule.weekday,
-        "starts_at": schedule.starts_at.isoformat(),
-        "ends_at": schedule.ends_at.isoformat(),
-        "is_active": schedule.is_active,
-    }
+    return _serialize_recurring_service_schedule(schedule)
 
 
 @app.patch("/api/admin/recurring-services/{schedule_id}")
@@ -1483,51 +1635,65 @@ def update_recurring_service_schedule_endpoint(
 
     updates = body.model_dump(exclude_unset=True)
 
-    if "name" in updates:
-        schedule.name = updates["name"]
+    for field in ("frequency", "starts_at", "ends_at", "is_active"):
+        if field in updates and updates[field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{field} cannot be null",
+            )
 
-    if "weekday" in updates:
-        if updates["weekday"] is None:
-            raise HTTPException(status_code=422, detail="Weekday cannot be null")
-        schedule.weekday = updates["weekday"]
+    frequency = updates.get("frequency", schedule.frequency)
+    start_date = updates.get("start_date", schedule.start_date)
+    weekday = updates.get("weekday", schedule.weekday)
 
-    if "starts_at" in updates:
-        if updates["starts_at"] is None:
-            raise HTTPException(status_code=422, detail="Start time cannot be null")
-        schedule.starts_at = updates["starts_at"]
-
-    if "ends_at" in updates:
-        if updates["ends_at"] is None:
-            raise HTTPException(status_code=422, detail="End time cannot be null")
-        schedule.ends_at = updates["ends_at"]
-
-    if "is_active" in updates:
-        if updates["is_active"] is None:
-            raise HTTPException(status_code=422, detail="Active status cannot be null")
-        schedule.is_active = updates["is_active"]
-
-    if schedule.ends_at <= schedule.starts_at:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="End time must be after start time",
-        )
+    if "weekday" not in updates:
+        if frequency != "weekly":
+            weekday = None
+        elif start_date is not None:
+            weekday = start_date.weekday()
 
     try:
+        validated = CreateRecurringServiceScheduleBody.model_validate(
+            {
+                "name": updates.get("name", schedule.name),
+                "frequency": frequency,
+                "start_date": start_date,
+                "weekday": weekday,
+                "starts_at": updates.get("starts_at", schedule.starts_at),
+                "ends_at": updates.get("ends_at", schedule.ends_at),
+            }
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.errors(
+                include_context=False,
+                include_input=False,
+                include_url=False,
+            ),
+        ) from exc
+
+    try:
+        schedule.name = validated.name
+        schedule.frequency = validated.frequency
+        schedule.start_date = validated.start_date
+        schedule.weekday = validated.weekday
+        schedule.day_of_month = (
+            validated.start_date.day
+            if validated.frequency == "monthly" and validated.start_date is not None
+            else None
+        )
+        schedule.starts_at = validated.starts_at
+        schedule.ends_at = validated.ends_at
+        schedule.is_active = updates.get("is_active", schedule.is_active)
+
         db_session.commit()
         db_session.refresh(schedule)
     except Exception:
         db_session.rollback()
         raise
 
-    return {
-        "id": schedule.id,
-        "name": schedule.name,
-        "weekday": schedule.weekday,
-        "starts_at": schedule.starts_at.isoformat(),
-        "ends_at": schedule.ends_at.isoformat(),
-        "is_active": schedule.is_active,
-    }
+    return _serialize_recurring_service_schedule(schedule)
 
 
 @app.post("/api/auth/login", response_model=LoginResponse)
@@ -1557,6 +1723,7 @@ def login_endpoint(
 
     return LoginResponse(
         access_token=token_service.create_access_token(user.id),
+        role=user.role,
     )
 
 

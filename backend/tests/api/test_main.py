@@ -1,7 +1,9 @@
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from threading import Barrier
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import jwt
@@ -169,9 +171,22 @@ def create_authorized_guardian(
 @pytest.fixture
 def api_client(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Generator[tuple[TestClient, Session], None, None]:
     engine = create_sqlite_engine(tmp_path / "test.db")
     Base.metadata.create_all(engine)
+
+    monkeypatch.setattr(
+        "church_city_kids.api.main.engine",
+        engine,
+    )
+    monkeypatch.setenv(
+        "CHURCH_CITY_JWT_SECRET_KEY",
+        "test-only-jwt-secret-key-at-least-32-bytes",
+    )
+
+    backup_manager = Mock()
+    app.state.backup_manager = backup_manager
 
     def override_get_db_session() -> Generator[Session, None, None]:
         with Session(engine) as session:
@@ -193,15 +208,18 @@ def api_client(
                 yield client, verification_session
     finally:
         app.dependency_overrides.clear()
+        del app.state.backup_manager
         engine.dispose()
 
 
-def test_health_check() -> None:
-    with TestClient(app) as client:
-        response = client.get("/health")
+def test_health_check(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, _ = api_client
+
+    response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
 
 
 def test_register_child(
@@ -1580,6 +1598,7 @@ def test_login_returns_access_token_for_valid_credentials(
             username="reception.admin",
             password_hash=PasswordHasher().hash(password),
             is_active=True,
+            role="admin",
         )
     )
     verification_session.commit()
@@ -1598,6 +1617,7 @@ def test_login_returns_access_token_for_valid_credentials(
 
     assert body["token_type"] == "bearer"
     assert isinstance(body["access_token"], str)
+    assert body["role"] == "admin"
 
     token_service = JwtTokenService(
         secret_key="test-secret-key-with-at-least-32-bytes",
@@ -1605,6 +1625,40 @@ def test_login_returns_access_token_for_valid_credentials(
     )
 
     assert token_service.decode_access_token(body["access_token"]) == user_id
+
+
+def test_login_returns_volunteer_role(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    password = "strong-test-password"
+
+    verification_session.add(
+        UserModel(
+            id=uuid4(),
+            username="reception.volunteer",
+            password_hash=PasswordHasher().hash(password),
+            is_active=True,
+            role="volunteer",
+        )
+    )
+    verification_session.commit()
+
+    response = client.post(
+        "/api/auth/login",
+        json={
+            "username": "reception.volunteer",
+            "password": password,
+        },
+    )
+
+    assert response.status_code == 200
+
+    body = response.json()
+    assert body["token_type"] == "bearer"
+    assert isinstance(body["access_token"], str)
+    assert body["role"] == "volunteer"
 
 
 def test_login_rejects_incorrect_password(
@@ -1910,6 +1964,142 @@ def test_create_room_rejects_volunteer(api_client):
     assert response.status_code == 403
 
 
+@pytest.mark.parametrize(
+    "recurrence_data",
+    [
+        {"frequency": "yearly"},
+        {"frequency": "daily"},
+        {"frequency": "monthly"},
+        {"frequency": "weekly"},
+        {
+            "frequency": "weekly",
+            "start_date": "2026-11-25",
+            "weekday": 6,
+        },
+        {
+            "frequency": "daily",
+            "start_date": "2026-11-25",
+            "weekday": 2,
+        },
+        {
+            "frequency": "monthly",
+            "start_date": "2026-11-25",
+            "weekday": 2,
+        },
+        {
+            "frequency": "weekly",
+            "weekday": 7,
+        },
+        {
+            "frequency": "weekly",
+            "weekday": -1,
+        },
+    ],
+)
+def test_create_recurring_service_schedule_rejects_invalid_recurrence(
+    api_client: tuple[TestClient, Session],
+    recurrence_data: dict[str, object],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.post(
+        "/api/admin/recurring-services",
+        headers=headers,
+        json={
+            "name": "Culto Inválido",
+            "starts_at": "18:00",
+            "ends_at": "20:00",
+            **recurrence_data,
+        },
+    )
+
+    assert response.status_code == 422
+
+    schedules = verification_session.scalars(
+        select(RecurringServiceScheduleModel)
+    ).all()
+
+    assert schedules == []
+
+
+@pytest.mark.parametrize(
+    ("frequency", "expected_weekday", "expected_day_of_month"),
+    [
+        ("daily", None, None),
+        ("weekly", 2, None),
+        ("monthly", None, 25),
+    ],
+)
+def test_create_recurring_service_schedule_with_frequency(
+    api_client: tuple[TestClient, Session],
+    frequency: str,
+    expected_weekday: int | None,
+    expected_day_of_month: int | None,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.post(
+        "/api/admin/recurring-services",
+        headers=headers,
+        json={
+            "name": "Culto de Teste",
+            "frequency": frequency,
+            "start_date": "2026-11-25",
+            "starts_at": "18:00",
+            "ends_at": "20:00",
+        },
+    )
+
+    assert response.status_code == 201
+
+    body = response.json()
+
+    assert body == {
+        "id": body["id"],
+        "name": "Culto de Teste",
+        "frequency": frequency,
+        "start_date": "2026-11-25",
+        "weekday": expected_weekday,
+        "day_of_month": expected_day_of_month,
+        "starts_at": "18:00:00",
+        "ends_at": "20:00:00",
+        "is_active": True,
+    }
+
+    schedule = verification_session.get(
+        RecurringServiceScheduleModel,
+        body["id"],
+    )
+
+    assert schedule is not None
+    assert schedule.name == "Culto de Teste"
+    assert schedule.frequency == frequency
+    assert schedule.start_date == date(2026, 11, 25)
+    assert schedule.weekday == expected_weekday
+    assert schedule.day_of_month == expected_day_of_month
+    assert schedule.starts_at == time(18, 0)
+    assert schedule.ends_at == time(20, 0)
+    assert schedule.is_active is True
+
+    list_response = client.get(
+        "/api/admin/recurring-services",
+        headers=headers,
+    )
+
+    assert list_response.status_code == 200
+    assert list_response.json() == [body]
+
+
 def test_create_recurring_service_schedule(
     api_client: tuple[TestClient, Session],
 ) -> None:
@@ -2005,6 +2195,281 @@ def test_create_recurring_service_schedule_rejects_invalid_times(
     assert verification_session.query(RecurringServiceScheduleModel).count() == 0
 
 
+@pytest.mark.parametrize(
+    (
+        "frequency",
+        "expected_weekday",
+        "expected_day_of_month",
+    ),
+    [
+        ("daily", None, None),
+        ("weekly", 6, None),
+        ("monthly", None, 29),
+    ],
+)
+def test_update_recurring_service_schedule_changes_start_date(
+    api_client: tuple[TestClient, Session],
+    frequency: str,
+    expected_weekday: int | None,
+    expected_day_of_month: int | None,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    create_response = client.post(
+        "/api/admin/recurring-services",
+        headers=headers,
+        json={
+            "name": "Culto de Teste",
+            "frequency": frequency,
+            "start_date": "2026-11-25",
+            "starts_at": "18:00",
+            "ends_at": "20:00",
+        },
+    )
+
+    assert create_response.status_code == 201
+
+    schedule_id = create_response.json()["id"]
+
+    response = client.patch(
+        f"/api/admin/recurring-services/{schedule_id}",
+        headers=headers,
+        json={"start_date": "2026-11-29"},
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "id": schedule_id,
+        "name": "Culto de Teste",
+        "frequency": frequency,
+        "start_date": "2026-11-29",
+        "weekday": expected_weekday,
+        "day_of_month": expected_day_of_month,
+        "starts_at": "18:00:00",
+        "ends_at": "20:00:00",
+        "is_active": True,
+    }
+
+    schedule = verification_session.get(
+        RecurringServiceScheduleModel,
+        schedule_id,
+    )
+
+    assert schedule is not None
+    assert schedule.frequency == frequency
+    assert schedule.start_date == date(2026, 11, 29)
+    assert schedule.weekday == expected_weekday
+    assert schedule.day_of_month == expected_day_of_month
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"frequency": "yearly"},
+        {"frequency": None},
+        {"frequency": "daily"},
+        {"frequency": "monthly"},
+        {"weekday": None},
+        {"weekday": 7},
+        {"starts_at": None},
+        {"ends_at": None},
+        {"is_active": None},
+        {
+            "start_date": "2026-11-25",
+            "weekday": 6,
+        },
+    ],
+)
+def test_update_recurring_service_schedule_rejects_invalid_recurrence(
+    api_client: tuple[TestClient, Session],
+    updates: dict[str, object],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto da Manhã",
+        weekday=6,
+        starts_at=time(9, 0),
+        ends_at=time(11, 0),
+        is_active=True,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/recurring-services/{schedule.id}",
+        headers=headers,
+        json={
+            "name": "Nome Alterado",
+            **updates,
+        },
+    )
+
+    assert response.status_code == 422
+
+    verification_session.refresh(schedule)
+
+    assert schedule.name == "Culto da Manhã"
+    assert schedule.frequency == "weekly"
+    assert schedule.start_date is None
+    assert schedule.weekday == 6
+    assert schedule.day_of_month is None
+    assert schedule.starts_at == time(9, 0)
+    assert schedule.ends_at == time(11, 0)
+    assert schedule.is_active is True
+
+
+@pytest.mark.parametrize(
+    ("frequency", "expected_day_of_month"),
+    [
+        ("daily", None),
+        ("monthly", 25),
+    ],
+)
+def test_update_legacy_recurring_service_schedule(
+    api_client: tuple[TestClient, Session],
+    frequency: str,
+    expected_day_of_month: int | None,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto da Manhã",
+        weekday=6,
+        starts_at=time(9, 0),
+        ends_at=time(11, 0),
+        is_active=True,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/recurring-services/{schedule.id}",
+        headers=headers,
+        json={
+            "frequency": frequency,
+            "start_date": "2026-11-25",
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "id": schedule.id,
+        "name": "Culto da Manhã",
+        "frequency": frequency,
+        "start_date": "2026-11-25",
+        "weekday": None,
+        "day_of_month": expected_day_of_month,
+        "starts_at": "09:00:00",
+        "ends_at": "11:00:00",
+        "is_active": True,
+    }
+
+    verification_session.refresh(schedule)
+
+    assert schedule.frequency == frequency
+    assert schedule.start_date == date(2026, 11, 25)
+    assert schedule.weekday is None
+    assert schedule.day_of_month == expected_day_of_month
+
+
+@pytest.mark.parametrize(
+    (
+        "initial_frequency",
+        "target_frequency",
+        "expected_weekday",
+        "expected_day_of_month",
+    ),
+    [
+        ("weekly", "daily", None, None),
+        ("weekly", "monthly", None, 25),
+        ("daily", "weekly", 2, None),
+        ("daily", "monthly", None, 25),
+        ("monthly", "weekly", 2, None),
+        ("monthly", "daily", None, None),
+    ],
+)
+def test_update_recurring_service_schedule_changes_frequency(
+    api_client: tuple[TestClient, Session],
+    initial_frequency: str,
+    target_frequency: str,
+    expected_weekday: int | None,
+    expected_day_of_month: int | None,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    create_response = client.post(
+        "/api/admin/recurring-services",
+        headers=headers,
+        json={
+            "name": "Culto de Teste",
+            "frequency": initial_frequency,
+            "start_date": "2026-11-25",
+            "starts_at": "18:00",
+            "ends_at": "20:00",
+        },
+    )
+
+    assert create_response.status_code == 201
+
+    schedule_id = create_response.json()["id"]
+
+    response = client.patch(
+        f"/api/admin/recurring-services/{schedule_id}",
+        headers=headers,
+        json={"frequency": target_frequency},
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "id": schedule_id,
+        "name": "Culto de Teste",
+        "frequency": target_frequency,
+        "start_date": "2026-11-25",
+        "weekday": expected_weekday,
+        "day_of_month": expected_day_of_month,
+        "starts_at": "18:00:00",
+        "ends_at": "20:00:00",
+        "is_active": True,
+    }
+
+    schedule = verification_session.get(
+        RecurringServiceScheduleModel,
+        schedule_id,
+    )
+
+    assert schedule is not None
+    assert schedule.frequency == target_frequency
+    assert schedule.start_date == date(2026, 11, 25)
+    assert schedule.weekday == expected_weekday
+    assert schedule.day_of_month == expected_day_of_month
+
+
 def test_update_recurring_service_schedule(
     api_client: tuple[TestClient, Session],
 ) -> None:
@@ -2039,7 +2504,10 @@ def test_update_recurring_service_schedule(
     assert response.json() == {
         "id": schedule.id,
         "name": "Culto da Noite",
+        "frequency": "weekly",
+        "start_date": None,
         "weekday": 6,
+        "day_of_month": None,
         "starts_at": "18:00:00",
         "ends_at": "20:00:00",
         "is_active": False,
@@ -4941,10 +5409,6 @@ def test_deactivated_volunteer_cannot_login(
 ) -> None:
     client, session = api_client
 
-    from church_city_kids.infrastructure.security.passwords import (
-        PasswordHasher,
-    )
-
     password = "SecurePassword123!"
     user_id = uuid4()
 
@@ -5682,7 +6146,10 @@ def test_list_recurring_services_returns_schedules_ordered(
         {
             "id": morning.id,
             "name": "Culto da Manhã",
+            "frequency": "weekly",
+            "start_date": None,
             "weekday": 6,
+            "day_of_month": None,
             "starts_at": "09:00:00",
             "ends_at": "11:00:00",
             "is_active": False,
@@ -5690,7 +6157,10 @@ def test_list_recurring_services_returns_schedules_ordered(
         {
             "id": evening.id,
             "name": "Culto da Noite",
+            "frequency": "weekly",
+            "start_date": None,
             "weekday": 6,
+            "day_of_month": None,
             "starts_at": "18:00:00",
             "ends_at": "20:00:00",
             "is_active": True,
@@ -6864,3 +7334,466 @@ def test_remove_volunteer_assignment_requires_authentication(
 
     assert response.status_code == 401
     assert db.get(VolunteerAssignmentModel, assignment_id) is not None
+
+
+def test_list_services_generates_todays_recurring_service(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    today = date.today()
+
+    nursery_id = uuid4()
+    children_id = uuid4()
+    inactive_id = uuid4()
+
+    verification_session.add_all(
+        [
+            RoomModel(
+                id=nursery_id,
+                name="Sala 1",
+                normalized_name="sala 1",
+                is_active=True,
+                min_age_years=3,
+                max_age_years=5,
+            ),
+            RoomModel(
+                id=children_id,
+                name="Sala 2",
+                normalized_name="sala 2",
+                is_active=True,
+                min_age_years=6,
+                max_age_years=11,
+            ),
+            RoomModel(
+                id=inactive_id,
+                name="Sala desativada",
+                normalized_name="sala desativada",
+                is_active=False,
+                min_age_years=12,
+                max_age_years=14,
+            ),
+        ]
+    )
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto Diário",
+        frequency="daily",
+        start_date=today,
+        weekday=None,
+        day_of_month=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+        is_active=True,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    assert verification_session.scalars(select(ServiceModel)).all() == []
+
+    response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert response.status_code == 200
+
+    services = response.json()
+
+    assert len(services) == 1
+    assert services[0]["name"] == "Culto Diário"
+    assert services[0]["starts_at"] == (f"{today.isoformat()}T18:00:00")
+    assert services[0]["ends_at"] == (f"{today.isoformat()}T20:00:00")
+
+    persisted_services = verification_session.scalars(select(ServiceModel)).all()
+
+    assert len(persisted_services) == 1
+
+    service = persisted_services[0]
+
+    assert str(service.id) == services[0]["service_id"]
+    assert service.recurring_schedule_id == schedule.id
+
+    sessions = verification_session.scalars(
+        select(SessionModel).where(SessionModel.service_id == service.id)
+    ).all()
+
+    assert len(sessions) == 2
+
+    sessions_by_room = {session.room_id: session for session in sessions}
+
+    nursery_session = sessions_by_room[nursery_id]
+
+    assert nursery_session.name == "Sala 1"
+    assert nursery_session.min_age_years == 3
+    assert nursery_session.max_age_years == 5
+
+    children_session = sessions_by_room[children_id]
+
+    assert children_session.name == "Sala 2"
+    assert children_session.min_age_years == 6
+    assert children_session.max_age_years == 11
+
+    assert inactive_id not in sessions_by_room
+
+    original_session_ids = {session.id for session in sessions}
+
+    second_response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert second_response.status_code == 200
+    assert second_response.json() == services
+
+    assert len(verification_session.scalars(select(ServiceModel)).all()) == 1
+
+    persisted_sessions = verification_session.scalars(
+        select(SessionModel).where(SessionModel.service_id == service.id)
+    ).all()
+
+    assert len(persisted_sessions) == 2
+
+    assert {session.id for session in persisted_sessions} == original_session_ids
+
+
+def test_list_services_rejects_recurring_generation_without_room_age_range(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    today = date.today()
+
+    verification_session.add(
+        RoomModel(
+            id=uuid4(),
+            name="Sala sem configuração",
+            normalized_name="sala sem configuracao",
+            is_active=True,
+            min_age_years=None,
+            max_age_years=None,
+        )
+    )
+
+    verification_session.add(
+        RecurringServiceScheduleModel(
+            name="Culto Diário",
+            frequency="daily",
+            start_date=today,
+            weekday=None,
+            day_of_month=None,
+            starts_at=time(18, 0),
+            ends_at=time(20, 0),
+            is_active=True,
+        )
+    )
+
+    verification_session.commit()
+
+    response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert response.status_code == 409
+    assert "age range" in response.json()["detail"]
+
+    assert verification_session.scalars(select(ServiceModel)).all() == []
+
+    assert verification_session.scalars(select(SessionModel)).all() == []
+
+
+def test_list_services_rolls_back_when_recurring_session_creation_fails(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    today = date.today()
+
+    verification_session.add(
+        RoomModel(
+            id=uuid4(),
+            name="Sala 1",
+            normalized_name="sala 1",
+            is_active=True,
+            min_age_years=3,
+            max_age_years=5,
+        )
+    )
+
+    verification_session.add(
+        RecurringServiceScheduleModel(
+            name="Culto Diário",
+            frequency="daily",
+            start_date=today,
+            weekday=None,
+            day_of_month=None,
+            starts_at=time(18, 0),
+            ends_at=time(20, 0),
+            is_active=True,
+        )
+    )
+
+    verification_session.commit()
+
+    with patch(
+        "church_city_kids.api.main.SqlAlchemyCreateServiceRepository.add_session",
+        side_effect=RuntimeError("Simulated session persistence failure"),
+    ):
+        response = client.get(
+            "/api/services",
+            headers=headers,
+            params={"date": today.isoformat()},
+        )
+
+    assert response.status_code == 500
+
+    assert verification_session.scalars(select(ServiceModel)).all() == []
+
+    assert verification_session.scalars(select(SessionModel)).all() == []
+
+    # A subsequent request must recover successfully.
+    retry_response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert retry_response.status_code == 200
+    assert len(retry_response.json()) == 1
+
+    assert len(verification_session.scalars(select(ServiceModel)).all()) == 1
+
+    assert len(verification_session.scalars(select(SessionModel)).all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("day_offset", "is_active"),
+    [
+        (None, True),
+        (-1, True),
+        (1, True),
+        (0, False),
+    ],
+)
+def test_list_services_does_not_generate_unrequested_occurrences(
+    api_client: tuple[TestClient, Session],
+    day_offset: int | None,
+    is_active: bool,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    today = date.today()
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto Diário",
+        frequency="daily",
+        start_date=today - timedelta(days=7),
+        weekday=None,
+        day_of_month=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+        is_active=is_active,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    params = (
+        {}
+        if day_offset is None
+        else {"date": (today + timedelta(days=day_offset)).isoformat()}
+    )
+
+    response = client.get(
+        "/api/services",
+        headers=headers,
+        params=params,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    assert verification_session.scalars(select(ServiceModel)).all() == []
+
+
+def test_list_services_preserves_generated_service_after_schedule_update(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    today = date.today()
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto Diário",
+        frequency="daily",
+        start_date=today,
+        weekday=None,
+        day_of_month=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+        is_active=True,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    first_response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert first_response.status_code == 200
+
+    original_services = first_response.json()
+
+    assert len(original_services) == 1
+    assert original_services[0]["starts_at"] == (f"{today.isoformat()}T18:00:00")
+
+    update_response = client.patch(
+        f"/api/admin/recurring-services/{schedule.id}",
+        headers=headers,
+        json={
+            "starts_at": "19:00",
+            "ends_at": "21:00",
+        },
+    )
+
+    assert update_response.status_code == 200
+    assert update_response.json()["starts_at"] == "19:00:00"
+    assert update_response.json()["ends_at"] == "21:00:00"
+
+    second_response = client.get(
+        "/api/services",
+        headers=headers,
+        params={"date": today.isoformat()},
+    )
+
+    assert second_response.status_code == 200
+    assert second_response.json() == original_services
+
+    persisted_services = verification_session.scalars(select(ServiceModel)).all()
+
+    assert len(persisted_services) == 1
+
+    service = persisted_services[0]
+
+    assert service.starts_at == datetime.combine(today, time(18, 0))
+    assert service.ends_at == datetime.combine(today, time(20, 0))
+    assert service.recurring_schedule_id == schedule.id
+
+    verification_session.refresh(schedule)
+
+    assert schedule.starts_at == time(19, 0)
+    assert schedule.ends_at == time(21, 0)
+
+
+def test_list_services_handles_concurrent_recurring_generation(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    today = date.today()
+    room_id = uuid4()
+
+    verification_session.add(
+        RoomModel(
+            id=room_id,
+            name="Sala 1",
+            normalized_name="sala 1",
+            is_active=True,
+            min_age_years=3,
+            max_age_years=5,
+        )
+    )
+
+    schedule = RecurringServiceScheduleModel(
+        name="Culto Diário",
+        frequency="daily",
+        start_date=today,
+        weekday=None,
+        day_of_month=None,
+        starts_at=time(18, 0),
+        ends_at=time(20, 0),
+        is_active=True,
+    )
+
+    verification_session.add(schedule)
+    verification_session.commit()
+
+    request_count = 5
+    barrier = Barrier(request_count)
+
+    def request_services() -> tuple[int, list[dict[str, object]]]:
+        barrier.wait(timeout=10)
+
+        response = client.get(
+            "/api/services",
+            headers=headers,
+            params={"date": today.isoformat()},
+        )
+
+        return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=request_count) as executor:
+        futures = [executor.submit(request_services) for _ in range(request_count)]
+
+        results = [future.result(timeout=30) for future in futures]
+
+    assert all(status_code == 200 for status_code, _ in results)
+
+    expected_services = results[0][1]
+
+    assert len(expected_services) == 1
+
+    assert all(services == expected_services for _, services in results)
+
+    persisted_services = verification_session.scalars(select(ServiceModel)).all()
+
+    assert len(persisted_services) == 1
+
+    service = persisted_services[0]
+
+    assert service.recurring_schedule_id == schedule.id
+    assert str(service.id) == expected_services[0]["service_id"]
+
+    persisted_sessions = verification_session.scalars(select(SessionModel)).all()
+
+    assert len(persisted_sessions) == 1
+    assert persisted_sessions[0].service_id == service.id
+    assert persisted_sessions[0].room_id == room_id

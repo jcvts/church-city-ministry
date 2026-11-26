@@ -1,4 +1,5 @@
 """Tests for initial administrator bootstrap."""
+
 from pathlib import Path
 from unittest.mock import MagicMock
 

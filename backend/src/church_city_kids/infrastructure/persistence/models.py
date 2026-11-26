@@ -89,18 +89,34 @@ class RecurringServiceScheduleModel(Base):
     __tablename__ = "recurring_service_schedules"
     __table_args__ = (
         CheckConstraint(
-            "weekday BETWEEN 0 AND 6",
+            "weekday IS NULL OR weekday BETWEEN 0 AND 6",
             name="ck_recurring_schedules_weekday",
         ),
         CheckConstraint(
             "ends_at > starts_at",
             name="ck_recurring_schedules_valid_time",
         ),
+        CheckConstraint(
+            "frequency IN ('daily', 'weekly', 'monthly')",
+            name="ck_recurring_schedules_frequency",
+        ),
+        CheckConstraint(
+            "day_of_month IS NULL OR day_of_month BETWEEN 1 AND 31",
+            name="ck_recurring_schedules_day_of_month",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str | None] = mapped_column(String, nullable=True)
-    weekday: Mapped[int] = mapped_column(nullable=False)
+    frequency: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="weekly",
+        server_default="weekly",
+    )
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    weekday: Mapped[int | None] = mapped_column(nullable=True)
+    day_of_month: Mapped[int | None] = mapped_column(nullable=True)
     starts_at: Mapped[time] = mapped_column(Time, nullable=False)
     ends_at: Mapped[time] = mapped_column(Time, nullable=False)
     is_active: Mapped[bool] = mapped_column(

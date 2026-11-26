@@ -23,9 +23,7 @@ def test_initialization_creates_valid_key(secret_path: Path) -> None:
     assert config.initialize_jwt_secret_key() is True
 
     assert secret_path.is_file()
-    assert config.get_jwt_secret_key() == secret_path.read_text(
-        encoding="utf-8"
-    )
+    assert config.get_jwt_secret_key() == secret_path.read_text(encoding="utf-8")
     assert len(config.get_jwt_secret_key().encode("utf-8")) >= 32
 
 

@@ -1,10 +1,15 @@
 
 import { useState, type FormEvent } from 'react'
 import './App.css'
+import CreateService from './CreateService'
+import RecurringServices from './RecurringServices'
+import ServiceSelection, { type Service } from './ServiceSelection'
+import SessionSelection, { type Session } from './SessionSelection'
 
 type LoginResponse = {
   access_token: string
   token_type: string
+  role: 'admin' | 'volunteer'
 }
 
 function App() {
@@ -13,6 +18,11 @@ function App() {
   const [accessToken, setAccessToken] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [selectedService, setSelectedService] = useState<Service | null>(null)
+  const [userRole, setUserRole] = useState<'admin' | 'volunteer' | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [showCreateService, setShowCreateService] = useState(false)
+  const [selectedSession, setSelectedSession] = useState<Session | null>(null)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -46,13 +56,19 @@ function App() {
 
       const data: LoginResponse = await response.json()
 
-      if (!data.access_token || data.token_type.toLowerCase() !== 'bearer') {
+      if (
+        !data.access_token ||
+        data.token_type.toLowerCase() !== 'bearer' ||
+        (data.role !== 'admin' && data.role !== 'volunteer')
+      ) {
         setError('Resposta de autenticação inválida.')
         return
       }
 
+      setUserRole(data.role)
       setAccessToken(data.access_token)
       setPassword('')
+
     } catch {
       setError(
         'Não foi possível conectar ao servidor. Verifique se o sistema está em execução.',
@@ -62,41 +78,94 @@ function App() {
     }
   }
 
-  if (accessToken) {
+
+
+
+if (accessToken) {
+  if (showCreateService && userRole) {
     return (
-      <main className="login-page">
-        <section className="login-card" aria-labelledby="welcome-title">
-          <header className="login-header">
-            <img
-              src="/kids-logo.jpeg"
-              alt="Church City Kids"
-              className="login-logo"
-            />
-
-            <h1 id="welcome-title">Bem-vindo ao Ministério Kids</h1>
-            <p>Login realizado com sucesso!</p>
-          </header>
-
-          <button
-            type="button"
-            className="login-button"
-            onClick={() => {
-              setAccessToken(null)
-              setUsername('')
-              setPassword('')
-              setError(null)
-            }}
-          >
-            Sair
-          </button>
-
-          <footer className="login-footer">
-            Church City Arapiraca
-          </footer>
-        </section>
-      </main>
+      <CreateService
+        accessToken={accessToken}
+        userRole={userRole}
+        onBack={() => setShowCreateService(false)}
+        onCreated={() => setShowCreateService(false)}
+      />
     )
   }
+
+  if (showSettings && userRole === 'admin') {
+    return (
+      <RecurringServices
+        accessToken={accessToken}
+        onBack={() => setShowSettings(false)}
+      />
+    )
+  }
+
+  if (selectedService) {
+    if (selectedSession) {
+      return (
+        <main className="login-page">
+          <section className="login-card">
+            <header className="login-header">
+              <img
+                src="/kids-logo.jpeg"
+                alt="Church City Kids"
+                className="login-logo"
+              />
+              <h1>{selectedSession.name}</h1>
+              <p>
+                Sessão selecionada: {selectedSession.min_age_years}–
+                {selectedSession.max_age_years} anos
+              </p>
+            </header>
+
+            <button
+              type="button"
+              className="login-button"
+              onClick={() => setSelectedSession(null)}
+            >
+              Voltar às sessões
+            </button>
+          </section>
+        </main>
+      )
+    }
+
+    return (
+      <SessionSelection
+        accessToken={accessToken}
+        service={selectedService}
+        onBack={() => setSelectedService(null)}
+        onSelectSession={setSelectedSession}
+      />
+    )
+  }
+
+  return (
+    <ServiceSelection
+      accessToken={accessToken}
+      onSelectService={setSelectedService}
+      onCreateService={() => setShowCreateService(true)}
+      onOpenSettings={
+        userRole === 'admin'
+          ? () => setShowSettings(true)
+          : undefined
+      }
+      onLogout={() => {
+        setAccessToken(null)
+        setUserRole(null)
+        setSelectedService(null)
+        setShowSettings(false)
+        setShowCreateService(false)
+        setUsername('')
+        setPassword('')
+        setError(null)
+        setSelectedSession(null)
+      }}
+    />
+  )
+}
 
   return (
     <main className="login-page">

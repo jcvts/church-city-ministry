@@ -36,6 +36,9 @@ from church_city_kids.application.list_volunteer_assignments import (
     ListVolunteerAssignmentsRepository,
     VolunteerAssignmentItem,
 )
+from church_city_kids.application.manage_session import (
+    ManageSessionRepository,
+)
 from church_city_kids.application.registration import RegistrationRepository
 from church_city_kids.application.remove_volunteer_assignment import (
     RemoveVolunteerAssignmentRepository,
@@ -846,6 +849,47 @@ class SqlAlchemyListRoomsRepository(ListRoomsRepository):
             )
             for model in models
         ]
+
+
+class SqlAlchemyManageSessionRepository(ManageSessionRepository):
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def get_session(self, session_id: UUID) -> DomainSession | None:
+        model = self._session.get(SessionModel, session_id)
+
+        if model is None:
+            return None
+
+        return DomainSession(
+            id=model.id,
+            service_id=model.service_id,
+            room_id=model.room_id,
+            name=model.name,
+            min_age_years=model.min_age_years,
+            max_age_years=model.max_age_years,
+            status=SessionStatus(model.status.lower()),
+        )
+
+    def count_active_attendances(self, session_id: UUID) -> int:
+        statement = (
+            select(func.count())
+            .select_from(AttendanceModel)
+            .where(
+                AttendanceModel.session_id == session_id,
+                AttendanceModel.checked_out_at.is_(None),
+            )
+        )
+
+        return self._session.scalar(statement) or 0
+
+    def save_session(self, session: DomainSession) -> None:
+        model = self._session.get(SessionModel, session.id)
+
+        if model is None:
+            raise ValueError("Session not found")
+
+        model.status = session.status.value
 
 
 class SqlAlchemyCreateSessionRepository:

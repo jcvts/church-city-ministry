@@ -11,11 +11,29 @@ from church_city_kids.application.create_service import (
 
 @dataclass(frozen=True)
 class RecurringServiceSchedule:
-    weekday: int
+    weekday: int | None
     starts_at: time
     ends_at: time
     name: str | None = None
     id: int | None = None
+    frequency: str = "weekly"
+    start_date: date | None = None
+    day_of_month: int | None = None
+
+    def occurs_on(self, target_date: date) -> bool:
+        if self.start_date is not None and target_date < self.start_date:
+            return False
+
+        if self.frequency == "daily":
+            return True
+
+        if self.frequency == "weekly":
+            return self.weekday == target_date.weekday()
+
+        if self.frequency == "monthly":
+            return self.day_of_month == target_date.day
+
+        raise ValueError(f"Unsupported recurrence frequency: {self.frequency}")
 
 
 class RecurringServiceRepository(CreateServiceRepository, Protocol):
@@ -32,7 +50,7 @@ def generate_recurring_services(
     repository: RecurringServiceRepository,
 ) -> None:
     for schedule in schedules:
-        if schedule.weekday != target_date.weekday():
+        if not schedule.occurs_on(target_date):
             continue
 
         if schedule.id is not None and repository.occurrence_exists(

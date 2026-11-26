@@ -106,3 +106,13 @@ class GuardianNotAuthorizedForPickupError(DomainError):
 class VolunteerInactiveError(DomainError):
     def __init__(self) -> None:
         super().__init__("Volunteer is inactive.")
+
+
+class InvalidSessionStatusTransitionError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("Invalid session status transition.")
+
+
+class SessionHasActiveAttendancesError(DomainError):
+    def __init__(self) -> None:
+        super().__init__("Session cannot be closed while children are present.")

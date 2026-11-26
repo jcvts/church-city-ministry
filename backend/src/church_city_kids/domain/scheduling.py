@@ -6,8 +6,10 @@ from uuid import UUID, uuid4
 from church_city_kids.domain.errors import (
     InvalidAgeRangeError,
     InvalidServiceScheduleError,
+    InvalidSessionStatusTransitionError,
     RoomAlreadyAssignedInServiceError,
     RoomInactiveError,
+    SessionHasActiveAttendancesError,
     VolunteerAlreadyAssignedInServiceError,
     VolunteerInactiveError,
 )
@@ -74,6 +76,21 @@ class Session:
             raise InvalidAgeRangeError()
         if self.min_age_years > self.max_age_years:
             raise InvalidAgeRangeError()
+
+    def open(self) -> None:
+        if self.status is not SessionStatus.SCHEDULED:
+            raise InvalidSessionStatusTransitionError()
+
+        self.status = SessionStatus.OPEN
+
+    def close(self, active_attendances: int) -> None:
+        if self.status is not SessionStatus.OPEN:
+            raise InvalidSessionStatusTransitionError()
+
+        if active_attendances > 0:
+            raise SessionHasActiveAttendancesError()
+
+        self.status = SessionStatus.CLOSED
 
 
 @dataclass

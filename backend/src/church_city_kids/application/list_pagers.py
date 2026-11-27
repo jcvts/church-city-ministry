@@ -10,6 +10,7 @@ class PagerResult:
     id: UUID
     code: str
     is_active: bool
+    is_available: bool
     assigned_family_id: UUID | None
 
 
@@ -23,7 +24,7 @@ class ListPagersRepository(Protocol):
     def list_for_service(
         self,
         service_id: UUID,
-    ) -> list[tuple[Pager, UUID | None]]: ...
+    ) -> list[tuple[Pager, UUID | None, bool]]: ...
 
 
 def list_pagers(
@@ -39,7 +40,10 @@ def list_pagers(
             id=pager.id,
             code=pager.code,
             is_active=pager.is_active,
+            is_available=pager.is_active and not has_active_assignment,
             assigned_family_id=family_id,
         )
-        for pager, family_id in repository.list_for_service(service_id)
+        for pager, family_id, has_active_assignment in repository.list_for_service(
+            service_id
+        )
     ]

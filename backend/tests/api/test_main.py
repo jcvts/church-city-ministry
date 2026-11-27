@@ -7919,24 +7919,28 @@ def test_list_service_pagers_returns_ordered_pagers_with_assignments(
             "id": str(available_pager_id),
             "code": "001",
             "is_active": True,
+            "is_available": True,
             "assigned_family_id": None,
         },
         {
             "id": str(assigned_pager_id),
             "code": "002",
             "is_active": True,
+            "is_available": False,
             "assigned_family_id": str(family_id),
         },
         {
             "id": str(inactive_pager_id),
             "code": "003",
             "is_active": False,
+            "is_available": False,
             "assigned_family_id": None,
         },
         {
             "id": str(released_pager_id),
             "code": "004",
             "is_active": True,
+            "is_available": True,
             "assigned_family_id": None,
         },
     ]
@@ -7987,3 +7991,74 @@ def test_list_service_pagers_rejects_invalid_service_id(
     )
 
     assert response.status_code == 422
+
+
+def test_list_service_pagers_marks_pager_assigned_to_another_service_unavailable(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    requested_service_id = create_pager_test_service(verification_session)
+    other_service_id = create_pager_test_service(verification_session)
+
+    headers = create_authenticated_headers(verification_session)
+
+    family_id = uuid4()
+    pager_id = uuid4()
+    assignment_id = uuid4()
+
+    verification_session.add(
+        FamilyModel(
+            id=family_id,
+            is_active=True,
+        )
+    )
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="005",
+            is_active=True,
+        )
+    )
+    verification_session.flush()
+
+    verification_session.add(
+        PagerAssignmentModel(
+            id=assignment_id,
+            pager_id=pager_id,
+            family_id=family_id,
+            service_id=other_service_id,
+            assigned_at=datetime(2026, 10, 17, 9, 0),
+            released_at=None,
+        )
+    )
+    verification_session.commit()
+
+    response = client.get(
+        f"/api/services/{requested_service_id}/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": str(pager_id),
+            "code": "005",
+            "is_active": True,
+            "is_available": False,
+            "assigned_family_id": None,
+        },
+    ]
+
+    assignment = verification_session.get(
+        PagerAssignmentModel,
+        assignment_id,
+    )
+
+    assert assignment is not None
+    verification_session.refresh(assignment)
+
+    assert assignment.family_id == family_id
+    assert assignment.service_id == other_service_id
+    assert assignment.released_at is None

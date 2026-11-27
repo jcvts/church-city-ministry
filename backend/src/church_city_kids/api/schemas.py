@@ -358,4 +358,5 @@ class ListPagerResponse(BaseModel):
     id: UUID
     code: str
     is_active: bool
+    is_available: bool
     assigned_family_id: UUID | None

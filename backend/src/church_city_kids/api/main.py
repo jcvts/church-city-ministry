@@ -1017,6 +1017,7 @@ def list_service_pagers_endpoint(
             id=pager.id,
             code=pager.code,
             is_active=pager.is_active,
+            is_available=pager.is_available,
             assigned_family_id=pager.assigned_family_id,
         )
         for pager in pagers

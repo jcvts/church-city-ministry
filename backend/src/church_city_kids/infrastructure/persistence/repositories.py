@@ -1460,16 +1460,16 @@ class SqlAlchemyListPagersRepository(ListPagersRepository):
     def list_for_service(
         self,
         service_id: UUID,
-    ) -> list[tuple[Pager, UUID | None]]:
+    ) -> list[tuple[Pager, UUID | None, bool]]:
         statement = (
             select(
                 PagerModel,
                 PagerAssignmentModel.family_id,
+                PagerAssignmentModel.service_id,
             )
             .outerjoin(
                 PagerAssignmentModel,
                 (PagerAssignmentModel.pager_id == PagerModel.id)
-                & (PagerAssignmentModel.service_id == service_id)
                 & (PagerAssignmentModel.released_at.is_(None)),
             )
             .order_by(PagerModel.code.asc())
@@ -1484,7 +1484,8 @@ class SqlAlchemyListPagersRepository(ListPagersRepository):
                     code=pager_model.code,
                     is_active=pager_model.is_active,
                 ),
-                family_id,
+                family_id if assigned_service_id == service_id else None,
+                assigned_service_id is not None,
             )
-            for pager_model, family_id in results
+            for pager_model, family_id, assigned_service_id in results
         ]

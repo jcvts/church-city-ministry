@@ -198,3 +198,24 @@ def test_same_family_cannot_reuse_pager_assigned_to_another_service() -> None:
             active_assignments=assignments,
             occurred_at=datetime(2026, 9, 20, 10, 0),
         )
+
+
+def test_pager_is_active_by_default() -> None:
+    pager = Pager(code="1-01")
+
+    assert pager.is_active is True
+
+
+def test_inactive_pager_can_be_reactivated() -> None:
+    pager = Pager(code="1-01")
+    original_id = pager.id
+
+    pager.deactivate()
+
+    assert pager.is_active is False
+
+    pager.activate()
+
+    assert pager.is_active is True
+    assert pager.id == original_id
+    assert pager.code == "1-01"

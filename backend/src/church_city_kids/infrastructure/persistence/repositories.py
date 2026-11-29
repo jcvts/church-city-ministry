@@ -11,6 +11,9 @@ from church_city_kids.application.assign_volunteer import (
 )
 from church_city_kids.application.check_in import CheckInRepository
 from church_city_kids.application.check_out import CheckOutRepository
+from church_city_kids.application.create_pager import (
+    CreatePagerRepository,
+)
 from church_city_kids.application.create_room import CreateRoomRepository
 from church_city_kids.application.create_service import CreateServiceRepository
 from church_city_kids.application.get_child_attendance_history import (
@@ -27,6 +30,9 @@ from church_city_kids.application.list_children import ListChildrenRepository
 from church_city_kids.application.list_families import ListFamiliesRepository
 from church_city_kids.application.list_guardians import (
     ListGuardiansRepository,
+)
+from church_city_kids.application.list_pager_inventory import (
+    ListPagerInventoryRepository,
 )
 from church_city_kids.application.list_pagers import (
     ListPagersRepository,
@@ -45,6 +51,9 @@ from church_city_kids.application.manage_session import (
 from church_city_kids.application.registration import RegistrationRepository
 from church_city_kids.application.remove_volunteer_assignment import (
     RemoveVolunteerAssignmentRepository,
+)
+from church_city_kids.application.update_pager_status import (
+    UpdatePagerStatusRepository,
 )
 from church_city_kids.application.update_room import UpdateRoomRepository
 from church_city_kids.domain.attendance import Attendance
@@ -1488,4 +1497,93 @@ class SqlAlchemyListPagersRepository(ListPagersRepository):
                 assigned_service_id is not None,
             )
             for pager_model, family_id, assigned_service_id in results
+        ]
+
+
+class SqlAlchemyCreatePagerRepository(CreatePagerRepository):
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def pager_code_exists(self, code: str) -> bool:
+        statement = select(PagerModel.id).where(PagerModel.code == code)
+
+        return self._session.scalar(statement) is not None
+
+    def add_pager(self, pager: Pager) -> None:
+        self._session.add(
+            PagerModel(
+                id=pager.id,
+                code=pager.code,
+                is_active=pager.is_active,
+            )
+        )
+
+
+class SqlAlchemyUpdatePagerStatusRepository(UpdatePagerStatusRepository):
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def get_pager(self, pager_id: UUID) -> Pager | None:
+        model = self._session.get(PagerModel, pager_id)
+
+        if model is None:
+            return None
+
+        return Pager(
+            id=model.id,
+            code=model.code,
+            is_active=model.is_active,
+        )
+
+    def has_active_assignment(self, pager_id: UUID) -> bool:
+        statement = (
+            select(PagerAssignmentModel.id)
+            .where(
+                PagerAssignmentModel.pager_id == pager_id,
+                PagerAssignmentModel.released_at.is_(None),
+            )
+            .limit(1)
+        )
+
+        return self._session.scalar(statement) is not None
+
+    def save_pager(self, pager: Pager) -> None:
+        model = self._session.get(PagerModel, pager.id)
+
+        if model is None:
+            raise ValueError("Pager not found")
+
+        model.is_active = pager.is_active
+
+
+class SqlAlchemyListPagerInventoryRepository(ListPagerInventoryRepository):
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def list_inventory(self) -> list[tuple[Pager, bool]]:
+        statement = (
+            select(
+                PagerModel,
+                PagerAssignmentModel.id,
+            )
+            .outerjoin(
+                PagerAssignmentModel,
+                (PagerAssignmentModel.pager_id == PagerModel.id)
+                & (PagerAssignmentModel.released_at.is_(None)),
+            )
+            .order_by(PagerModel.code.asc())
+        )
+
+        results = self._session.execute(statement).all()
+
+        return [
+            (
+                Pager(
+                    id=pager_model.id,
+                    code=pager_model.code,
+                    is_active=pager_model.is_active,
+                ),
+                assignment_id is not None,
+            )
+            for pager_model, assignment_id in results
         ]

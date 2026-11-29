@@ -8062,3 +8062,646 @@ def test_list_service_pagers_marks_pager_assigned_to_another_service_unavailable
     assert assignment.family_id == family_id
     assert assignment.service_id == other_service_id
     assert assignment.released_at is None
+
+
+@pytest.mark.parametrize("code", ["1-01", "  1-01  "])
+def test_create_pager(
+    api_client: tuple[TestClient, Session],
+    code: str,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": code},
+    )
+
+    assert response.status_code == 201
+
+    pager_id = UUID(response.json()["pager_id"])
+    pager = verification_session.get(PagerModel, pager_id)
+
+    assert pager is not None
+    assert pager.code == "1-01"
+    assert pager.is_active is True
+
+
+def test_create_pager_returns_409_for_duplicate_code(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    first_response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": "1-01"},
+    )
+
+    assert first_response.status_code == 201
+
+    duplicate_response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": "  1-01  "},
+    )
+
+    assert duplicate_response.status_code == 409
+
+    pagers = verification_session.query(PagerModel).all()
+
+    assert len(pagers) == 1
+    assert pagers[0].code == "1-01"
+
+
+def test_create_pager_returns_409_for_inactive_duplicate(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=False,
+        )
+    )
+    verification_session.commit()
+
+    response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": "1-01"},
+    )
+
+    assert response.status_code == 409
+
+    pagers = verification_session.query(PagerModel).all()
+
+    assert len(pagers) == 1
+    assert pagers[0].id == pager_id
+    assert pagers[0].is_active is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"code": ""},
+        {"code": "   "},
+        {"code": "\t\n"},
+        {},
+    ],
+)
+def test_create_pager_rejects_invalid_code(
+    api_client: tuple[TestClient, Session],
+    body: dict[str, str],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json=body,
+    )
+
+    assert response.status_code == 422
+    assert verification_session.query(PagerModel).count() == 0
+
+
+def test_create_pager_requires_authentication(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    response = client.post(
+        "/api/admin/pagers",
+        json={"code": "1-01"},
+    )
+
+    assert response.status_code == 401
+    assert verification_session.query(PagerModel).count() == 0
+
+
+def test_create_pager_rejects_volunteer(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": "1-01"},
+    )
+
+    assert response.status_code == 403
+    assert verification_session.query(PagerModel).count() == 0
+
+
+def test_create_pager_returns_409_on_database_unique_violation(
+    api_client: tuple[TestClient, Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from church_city_kids.infrastructure.persistence.repositories import (
+        SqlAlchemyCreatePagerRepository,
+    )
+
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+    verification_session.commit()
+
+    monkeypatch.setattr(
+        SqlAlchemyCreatePagerRepository,
+        "pager_code_exists",
+        lambda self, code: False,
+    )
+
+    response = client.post(
+        "/api/admin/pagers",
+        headers=headers,
+        json={"code": "1-01"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Pager code already exists"
+
+    pagers = verification_session.query(PagerModel).all()
+
+    assert len(pagers) == 1
+    assert pagers[0].id == pager_id
+    assert pagers[0].code == "1-01"
+    assert pagers[0].is_active is True
+
+
+@pytest.mark.parametrize(
+    ("initial_status", "requested_status"),
+    [
+        (True, False),
+        (False, True),
+        (True, True),
+        (False, False),
+    ],
+)
+def test_update_pager_status(
+    api_client: tuple[TestClient, Session],
+    initial_status: bool,
+    requested_status: bool,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=initial_status,
+        )
+    )
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/pagers/{pager_id}",
+        headers=headers,
+        json={"is_active": requested_status},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "updated"}
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+
+    assert pager is not None
+    assert pager.id == pager_id
+    assert pager.code == "1-01"
+    assert pager.is_active is requested_status
+
+
+def test_update_pager_status_returns_404_for_missing_pager(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.patch(
+        f"/api/admin/pagers/{uuid4()}",
+        headers=headers,
+        json={"is_active": False},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Pager not found"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"is_active": None},
+        {"is_active": "false"},
+        {"is_active": "true"},
+        {"is_active": 0},
+        {"is_active": 1},
+    ],
+)
+def test_update_pager_status_rejects_invalid_body(
+    api_client: tuple[TestClient, Session],
+    body: dict[str, object],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/pagers/{pager_id}",
+        headers=headers,
+        json=body,
+    )
+
+    assert response.status_code == 422
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+
+    assert pager is not None
+    assert pager.is_active is True
+
+
+def test_update_pager_status_requires_authentication(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/pagers/{pager_id}",
+        json={"is_active": False},
+    )
+
+    assert response.status_code == 401
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+
+    assert pager is not None
+    assert pager.is_active is True
+
+
+def test_update_pager_status_rejects_volunteer(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/pagers/{pager_id}",
+        headers=headers,
+        json={"is_active": False},
+    )
+
+    assert response.status_code == 403
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+
+    assert pager is not None
+    assert pager.is_active is True
+
+
+@pytest.mark.parametrize(
+    ("released_at", "expected_status"),
+    [
+        (None, 409),
+        (datetime(2026, 10, 17, 11, 0), 200),
+    ],
+)
+def test_update_pager_status_with_assignment(
+    api_client: tuple[TestClient, Session],
+    released_at: datetime | None,
+    expected_status: int,
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    service_id = create_pager_test_service(verification_session)
+    family_id = uuid4()
+    pager_id = uuid4()
+    assignment_id = uuid4()
+    assigned_at = datetime(2026, 10, 17, 9, 0)
+
+    verification_session.add(
+        FamilyModel(
+            id=family_id,
+            is_active=True,
+        )
+    )
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+    verification_session.flush()
+
+    verification_session.add(
+        PagerAssignmentModel(
+            id=assignment_id,
+            pager_id=pager_id,
+            family_id=family_id,
+            service_id=service_id,
+            assigned_at=assigned_at,
+            released_at=released_at,
+        )
+    )
+    verification_session.commit()
+
+    response = client.patch(
+        f"/api/admin/pagers/{pager_id}",
+        headers=headers,
+        json={"is_active": False},
+    )
+
+    assert response.status_code == expected_status
+
+    if released_at is None:
+        assert response.json()["detail"] == ("Pager has an active assignment")
+    else:
+        assert response.json() == {"status": "updated"}
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+    assignment = verification_session.get(
+        PagerAssignmentModel,
+        assignment_id,
+    )
+
+    assert pager is not None
+    assert pager.id == pager_id
+    assert pager.code == "1-01"
+    assert pager.is_active is (released_at is None)
+
+    assert assignment is not None
+    assert assignment.id == assignment_id
+    assert assignment.pager_id == pager_id
+    assert assignment.family_id == family_id
+    assert assignment.service_id == service_id
+    assert assignment.assigned_at == assigned_at
+    assert assignment.released_at == released_at
+
+
+def test_list_pager_inventory_returns_empty_list(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    response = client.get(
+        "/api/admin/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_list_pager_inventory_returns_all_pagers(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    available_pager_id = uuid4()
+    assigned_pager_id = uuid4()
+    inactive_pager_id = uuid4()
+    released_pager_id = uuid4()
+
+    verification_session.add_all(
+        [
+            PagerModel(
+                id=inactive_pager_id,
+                code="2-01",
+                is_active=False,
+            ),
+            PagerModel(
+                id=assigned_pager_id,
+                code="1-02",
+                is_active=True,
+            ),
+            PagerModel(
+                id=released_pager_id,
+                code="2-02",
+                is_active=True,
+            ),
+            PagerModel(
+                id=available_pager_id,
+                code="1-01",
+                is_active=True,
+            ),
+        ]
+    )
+    verification_session.flush()
+
+    service_id = create_pager_test_service(verification_session)
+    previous_service_id = create_pager_test_service(verification_session)
+
+    family_id = uuid4()
+
+    verification_session.add(
+        FamilyModel(
+            id=family_id,
+            is_active=True,
+        )
+    )
+    verification_session.flush()
+
+    verification_session.add_all(
+        [
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=assigned_pager_id,
+                family_id=family_id,
+                service_id=service_id,
+                assigned_at=datetime(2026, 11, 26, 17, 0),
+                released_at=None,
+            ),
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=released_pager_id,
+                family_id=family_id,
+                service_id=previous_service_id,
+                assigned_at=datetime(2026, 11, 22, 17, 0),
+                released_at=datetime(2026, 11, 22, 18, 0),
+            ),
+        ]
+    )
+    verification_session.commit()
+
+    response = client.get(
+        "/api/admin/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == [
+        {
+            "id": str(available_pager_id),
+            "code": "1-01",
+            "is_active": True,
+            "has_active_assignment": False,
+        },
+        {
+            "id": str(assigned_pager_id),
+            "code": "1-02",
+            "is_active": True,
+            "has_active_assignment": True,
+        },
+        {
+            "id": str(inactive_pager_id),
+            "code": "2-01",
+            "is_active": False,
+            "has_active_assignment": False,
+        },
+        {
+            "id": str(released_pager_id),
+            "code": "2-02",
+            "is_active": True,
+            "has_active_assignment": False,
+        },
+    ]
+
+
+def test_list_pager_inventory_requires_authentication(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, _ = api_client
+
+    response = client.get("/api/admin/pagers")
+
+    assert response.status_code == 401
+
+
+def test_list_pager_inventory_rejects_volunteer(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    headers = create_authenticated_headers(
+        verification_session,
+        role="volunteer",
+    )
+
+    response = client.get(
+        "/api/admin/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 403

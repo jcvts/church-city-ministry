@@ -14,6 +14,9 @@ class Pager:
     id: UUID = field(default_factory=uuid4)
     is_active: bool = True
 
+    def activate(self) -> None:
+        self.is_active = True
+
     def deactivate(self) -> None:
         self.is_active = False
 

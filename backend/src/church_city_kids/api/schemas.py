@@ -360,3 +360,29 @@ class ListPagerResponse(BaseModel):
     is_active: bool
     is_available: bool
     assigned_family_id: UUID | None
+
+
+class CreatePagerBody(BaseModel):
+    code: str
+
+    @model_validator(mode="after")
+    def validate_code(self) -> "CreatePagerBody":
+        if not self.code.strip():
+            raise ValueError("Pager code cannot be blank")
+
+        return self
+
+
+class CreatePagerResponse(BaseModel):
+    pager_id: UUID
+
+
+class UpdatePagerStatusBody(BaseModel):
+    is_active: StrictBool
+
+
+class PagerInventoryResponse(BaseModel):
+    id: UUID
+    code: str
+    is_active: bool
+    has_active_assignment: bool

@@ -31,6 +31,8 @@ from church_city_kids.api.schemas import (
     CheckOutResponse,
     ChildDetailsResponse,
     ChildResponse,
+    CreatePagerBody,
+    CreatePagerResponse,
     CreateRecurringServiceScheduleBody,
     CreateRoomBody,
     CreateRoomResponse,
@@ -49,6 +51,7 @@ from church_city_kids.api.schemas import (
     ListVolunteerResponse,
     LoginBody,
     LoginResponse,
+    PagerInventoryResponse,
     RegisterChildBody,
     RegisterChildResponse,
     RoomResponse,
@@ -57,6 +60,7 @@ from church_city_kids.api.schemas import (
     UpdateFamilyBody,
     UpdateGuardianBody,
     UpdateMinistrySettingsBody,
+    UpdatePagerStatusBody,
     UpdateRecurringServiceScheduleBody,
     UpdateRoomBody,
     UpdateUserStatusBody,
@@ -100,6 +104,10 @@ from church_city_kids.application.check_out import (
     CheckOutRequest,
     check_out_child,
 )
+from church_city_kids.application.create_pager import (
+    CreatePagerRequest,
+    create_pager,
+)
 from church_city_kids.application.create_room import (
     CreateRoomRequest,
     create_room,
@@ -141,6 +149,9 @@ from church_city_kids.application.get_guardian_details import (
 from church_city_kids.application.list_children import list_children
 from church_city_kids.application.list_families import list_families
 from church_city_kids.application.list_guardians import list_guardians
+from church_city_kids.application.list_pager_inventory import (
+    list_pager_inventory,
+)
 from church_city_kids.application.list_pagers import (
     ServiceNotFoundError as ListPagersServiceNotFoundError,
 )
@@ -207,6 +218,12 @@ from church_city_kids.application.update_guardian import (
     UpdateGuardianRequest,
     update_guardian,
 )
+from church_city_kids.application.update_pager_status import (
+    PagerHasActiveAssignmentError,
+    PagerNotFoundError,
+    UpdatePagerStatusRequest,
+    update_pager_status,
+)
 from church_city_kids.application.update_room import (
     RoomNotFoundError as UpdateRoomNotFoundError,
 )
@@ -236,6 +253,7 @@ from church_city_kids.domain.errors import (
     GuardianNotAuthorizedForPickupError,
     InvalidAgeRangeError,
     InvalidSessionStatusTransitionError,
+    PagerCodeAlreadyExistsError,
     RoomAlreadyAssignedInServiceError,
     RoomInactiveError,
     RoomNameAlreadyExistsError,
@@ -261,6 +279,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyCheckInRepository,
     SqlAlchemyCheckOutRepository,
     SqlAlchemyChildAttendanceHistoryRepository,
+    SqlAlchemyCreatePagerRepository,
     SqlAlchemyCreateRoomRepository,
     SqlAlchemyCreateServiceRepository,
     SqlAlchemyCreateSessionRepository,
@@ -270,6 +289,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyListChildrenRepository,
     SqlAlchemyListFamiliesRepository,
     SqlAlchemyListGuardiansRepository,
+    SqlAlchemyListPagerInventoryRepository,
     SqlAlchemyListPagersRepository,
     SqlAlchemyListRoomsRepository,
     SqlAlchemyListVolunteerAssignmentsRepository,
@@ -283,6 +303,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyUpdateChildRepository,
     SqlAlchemyUpdateFamilyRepository,
     SqlAlchemyUpdateGuardianRepository,
+    SqlAlchemyUpdatePagerStatusRepository,
     SqlAlchemyUpdateRoomRepository,
     SqlAlchemyUserRepository,
     SqlAlchemyVolunteerRepository,
@@ -989,6 +1010,95 @@ def list_service_volunteers_endpoint(
     ]
 
 
+@app.post(
+    "/api/admin/pagers",
+    response_model=CreatePagerResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_pager_endpoint(
+    body: CreatePagerBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> CreatePagerResponse:
+    repository = SqlAlchemyCreatePagerRepository(session)
+
+    try:
+        result = create_pager(
+            CreatePagerRequest(code=body.code),
+            repository,
+        )
+
+        session.commit()
+
+    except PagerCodeAlreadyExistsError:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pager code already exists",
+        ) from None
+
+    except IntegrityError as exc:
+        session.rollback()
+
+        if "UNIQUE constraint failed: pagers.code" in str(exc.orig):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Pager code already exists",
+            ) from None
+
+        raise
+
+    except Exception:
+        session.rollback()
+        raise
+
+    return CreatePagerResponse(pager_id=result.pager_id)
+
+
+@app.patch(
+    "/api/admin/pagers/{pager_id}",
+    status_code=status.HTTP_200_OK,
+)
+def update_pager_status_endpoint(
+    pager_id: UUID,
+    body: UpdatePagerStatusBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> dict[str, str]:
+    repository = SqlAlchemyUpdatePagerStatusRepository(session)
+
+    try:
+        update_pager_status(
+            UpdatePagerStatusRequest(
+                pager_id=pager_id,
+                is_active=body.is_active,
+            ),
+            repository,
+        )
+
+        session.commit()
+
+    except PagerNotFoundError:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pager not found",
+        ) from None
+
+    except PagerHasActiveAssignmentError:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pager has an active assignment",
+        ) from None
+
+    except Exception:
+        session.rollback()
+        raise
+
+    return {"status": "updated"}
+
+
 @app.get(
     "/api/services/{service_id}/pagers",
     response_model=list[ListPagerResponse],
@@ -1019,6 +1129,29 @@ def list_service_pagers_endpoint(
             is_active=pager.is_active,
             is_available=pager.is_available,
             assigned_family_id=pager.assigned_family_id,
+        )
+        for pager in pagers
+    ]
+
+
+@app.get(
+    "/api/admin/pagers",
+    response_model=list[PagerInventoryResponse],
+)
+def list_pager_inventory_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> list[PagerInventoryResponse]:
+    repository = SqlAlchemyListPagerInventoryRepository(session)
+
+    pagers = list_pager_inventory(repository)
+
+    return [
+        PagerInventoryResponse(
+            id=pager.id,
+            code=pager.code,
+            is_active=pager.is_active,
+            has_active_assignment=pager.has_active_assignment,
         )
         for pager in pagers
     ]

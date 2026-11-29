@@ -116,3 +116,7 @@ class InvalidSessionStatusTransitionError(DomainError):
 class SessionHasActiveAttendancesError(DomainError):
     def __init__(self) -> None:
         super().__init__("Session cannot be closed while children are present.")
+
+
+class PagerCodeAlreadyExistsError(DomainError):
+    pass

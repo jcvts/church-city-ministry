@@ -384,7 +384,7 @@ class MinistrySettingsModel(Base):
     pager_required: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
-        default=True,
+        default=False,
     )
 
 

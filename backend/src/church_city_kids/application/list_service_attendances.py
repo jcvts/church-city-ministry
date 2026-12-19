@@ -14,6 +14,7 @@ class ServiceAttendanceItem:
     room_name: str
     checked_in_at: datetime
     checked_out_at: datetime | None
+    pager_code: str | None = None
 
 
 class ServiceAttendanceRepository(Protocol):

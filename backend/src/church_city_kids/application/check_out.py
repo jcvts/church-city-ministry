@@ -9,6 +9,7 @@ from church_city_kids.domain.attendance import (
     check_out,
 )
 from church_city_kids.domain.errors import GuardianNotAuthorizedForPickupError
+from church_city_kids.domain.pager import PagerAssignment
 from church_city_kids.domain.people import Child, ChildGuardian, Guardian
 
 
@@ -45,6 +46,25 @@ class CheckOutRepository(Protocol):
         guardian_id: UUID,
     ) -> ChildGuardian | None: ...
 
+    def get_active_family_pager_assignment(
+        self,
+        family_id: UUID,
+        session_id: UUID,
+    ) -> PagerAssignment | None: ...
+
+    def has_other_active_family_attendances(
+        self,
+        *,
+        family_id: UUID,
+        service_id: UUID,
+        exclude_attendance_id: UUID,
+    ) -> bool: ...
+
+    def save_pager_assignment(
+        self,
+        assignment: PagerAssignment,
+    ) -> None: ...
+
 
 def check_out_child(
     request: CheckOutRequest,
@@ -78,10 +98,33 @@ def check_out_child(
 
     attendance.checked_out_by_guardian_id = guardian.id
 
+    assignment = repository.get_active_family_pager_assignment(
+        child.family_id,
+        attendance.session_id,
+    )
+
+    if assignment is not None:
+        has_other_attendances = repository.has_other_active_family_attendances(
+            family_id=child.family_id,
+            service_id=assignment.service_id,
+            exclude_attendance_id=attendance.id,
+        )
+
+        if not has_other_attendances:
+            if request.occurred_at < assignment.assigned_at:
+                raise CheckOutBeforePagerAssignmentError()
+
+            assignment.release(request.occurred_at)
+            repository.save_pager_assignment(assignment)
+
     repository.save_attendance(attendance)
 
     return CheckOutResult(attendance_id=attendance.id)
 
 
 class AttendanceNotFoundError(Exception):
+    pass
+
+
+class CheckOutBeforePagerAssignmentError(Exception):
     pass

@@ -57,7 +57,7 @@ from church_city_kids.application.update_pager_status import (
 )
 from church_city_kids.application.update_room import UpdateRoomRepository
 from church_city_kids.domain.attendance import Attendance
-from church_city_kids.domain.pager import Pager
+from church_city_kids.domain.pager import Pager, PagerAssignment
 from church_city_kids.domain.people import (
     Child,
     ChildGuardian,
@@ -680,6 +680,70 @@ class SqlAlchemyCheckInRepository(CheckInRepository):
             )
         )
 
+    def get_pager(self, pager_id: UUID) -> Pager | None:
+        model = self._session.get(PagerModel, pager_id)
+
+        if model is None:
+            return None
+
+        return Pager(
+            id=model.id,
+            code=model.code,
+            is_active=model.is_active,
+        )
+
+    def get_active_pager_assignments(
+        self,
+        *,
+        family_id: UUID,
+        service_id: UUID,
+        pager_id: UUID,
+    ) -> list[PagerAssignment]:
+        statement = select(PagerAssignmentModel).where(
+            PagerAssignmentModel.released_at.is_(None),
+            (
+                (PagerAssignmentModel.pager_id == pager_id)
+                | (
+                    (PagerAssignmentModel.family_id == family_id)
+                    & (PagerAssignmentModel.service_id == service_id)
+                )
+            ),
+        )
+
+        models = self._session.scalars(statement).all()
+
+        return [
+            PagerAssignment(
+                id=model.id,
+                pager_id=model.pager_id,
+                family_id=model.family_id,
+                service_id=model.service_id,
+                assigned_at=model.assigned_at,
+                released_at=model.released_at,
+            )
+            for model in models
+        ]
+
+    def add_pager_assignment(
+        self,
+        assignment: PagerAssignment,
+    ) -> None:
+        self._session.add(
+            PagerAssignmentModel(
+                id=assignment.id,
+                pager_id=assignment.pager_id,
+                family_id=assignment.family_id,
+                service_id=assignment.service_id,
+                assigned_at=assignment.assigned_at,
+                released_at=assignment.released_at,
+            )
+        )
+
+    def pager_is_required(self) -> bool:
+        settings = SqlAlchemyMinistrySettingsRepository(self._session).get()
+
+        return settings.pager_required if settings is not None else False
+
 
 class SqlAlchemyCheckOutRepository(CheckOutRepository):
     def __init__(self, session: DbSession) -> None:
@@ -742,6 +806,80 @@ class SqlAlchemyCheckOutRepository(CheckOutRepository):
 
         model.checked_out_at = attendance.checked_out_at
         model.checked_out_by_guardian_id = attendance.checked_out_by_guardian_id
+
+    def get_active_family_pager_assignment(
+        self,
+        family_id: UUID,
+        session_id: UUID,
+    ) -> PagerAssignment | None:
+        statement = (
+            select(PagerAssignmentModel)
+            .join(
+                SessionModel,
+                SessionModel.service_id == PagerAssignmentModel.service_id,
+            )
+            .where(
+                SessionModel.id == session_id,
+                PagerAssignmentModel.family_id == family_id,
+                PagerAssignmentModel.released_at.is_(None),
+            )
+        )
+
+        model = self._session.scalar(statement)
+
+        if model is None:
+            return None
+
+        return PagerAssignment(
+            id=model.id,
+            pager_id=model.pager_id,
+            family_id=model.family_id,
+            service_id=model.service_id,
+            assigned_at=model.assigned_at,
+            released_at=model.released_at,
+        )
+
+    def has_other_active_family_attendances(
+        self,
+        *,
+        family_id: UUID,
+        service_id: UUID,
+        exclude_attendance_id: UUID,
+    ) -> bool:
+        statement = (
+            select(AttendanceModel.id)
+            .join(
+                ChildModel,
+                AttendanceModel.child_id == ChildModel.id,
+            )
+            .join(
+                SessionModel,
+                AttendanceModel.session_id == SessionModel.id,
+            )
+            .where(
+                ChildModel.family_id == family_id,
+                SessionModel.service_id == service_id,
+                AttendanceModel.checked_out_at.is_(None),
+                AttendanceModel.id != exclude_attendance_id,
+            )
+            .limit(1)
+        )
+
+        return self._session.scalar(statement) is not None
+
+    def save_pager_assignment(
+        self,
+        assignment: PagerAssignment,
+    ) -> None:
+        model = self._session.get(
+            PagerAssignmentModel,
+            assignment.id,
+        )
+
+        if model is None:
+            raise ValueError("Pager assignment not found")
+
+        model.released_at = assignment.released_at
 
 
 class SqlAlchemyCreateServiceRepository(CreateServiceRepository):
@@ -1280,6 +1418,7 @@ class SqlAlchemyServiceAttendanceRepository:
                 ChildModel.full_name,
                 RoomModel.id,
                 RoomModel.name,
+                PagerModel.code,
             )
             .join(
                 SessionModel,
@@ -1288,6 +1427,16 @@ class SqlAlchemyServiceAttendanceRepository:
             .join(
                 ChildModel,
                 AttendanceModel.child_id == ChildModel.id,
+            )
+            .outerjoin(
+                PagerAssignmentModel,
+                (PagerAssignmentModel.family_id == ChildModel.family_id)
+                & (PagerAssignmentModel.service_id == service_id)
+                & (PagerAssignmentModel.released_at.is_(None)),
+            )
+            .outerjoin(
+                PagerModel,
+                PagerAssignmentModel.pager_id == PagerModel.id,
             )
             .join(
                 RoomModel,
@@ -1317,8 +1466,15 @@ class SqlAlchemyServiceAttendanceRepository:
                 room_name=room_name,
                 checked_in_at=attendance.checked_in_at,
                 checked_out_at=attendance.checked_out_at,
+                pager_code=pager_code,
             )
-            for attendance, child_name, room_id, room_name in rows
+            for (
+                attendance,
+                child_name,
+                room_id,
+                room_name,
+                pager_code,
+            ) in rows
         ]
 
 

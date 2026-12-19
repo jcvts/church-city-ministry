@@ -161,6 +161,7 @@ class CheckInBody(BaseModel):
     child_id: UUID
     session_id: UUID
     occurred_at: datetime
+    pager_id: UUID | None = None
 
 
 class CheckInResponse(BaseModel):

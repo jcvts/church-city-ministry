@@ -3816,6 +3816,7 @@ def test_list_service_attendances_returns_present_children(
             "child_name": "Maria Silva",
             "room_id": str(room_id),
             "room_name": "Kids 4-6",
+            "pager_code": None,
             "checked_in_at": checked_in_at.isoformat(),
             "checked_out_at": None,
         }
@@ -8705,3 +8706,1048 @@ def test_list_pager_inventory_rejects_volunteer(
     )
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_status"),
+    [
+        ("available", 201),
+        ("omitted", 201),
+        ("null", 201),
+        ("unknown", 404),
+        ("inactive", 409),
+        ("other_family", 409),
+        ("other_service", 409),
+        ("other_pager", 409),
+        ("existing", 201),
+        ("existing_omitted", 201),
+        ("released", 201),
+        ("closed_session", 409),
+        ("invalid_uuid", 422),
+        ("required_omitted", 409),
+        ("required_null", 409),
+        ("required_available", 201),
+    ],
+)
+def test_check_in_pager_assignment(
+    api_client: tuple[TestClient, Session],
+    scenario: str,
+    expected_status: int,
+) -> None:
+    client, verification_session = api_client
+    headers = create_authenticated_headers(verification_session)
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+        session_status=("closed" if scenario == "closed_session" else "open"),
+    )
+
+    child = verification_session.get(ChildModel, child_id)
+    session = verification_session.get(SessionModel, session_id)
+
+    assert child is not None
+    assert session is not None
+
+    family_id = child.family_id
+    service_id = session.service_id
+
+    if scenario.startswith("required_"):
+        verification_session.add(
+            MinistrySettingsModel(
+                id=1,
+                pager_required=True,
+            )
+        )
+
+    pager_id = uuid4()
+
+    if scenario != "unknown":
+        verification_session.add(
+            PagerModel(
+                id=pager_id,
+                code="1-01",
+                is_active=scenario != "inactive",
+            )
+        )
+
+    verification_session.commit()
+
+    existing_assignment_id = None
+
+    if scenario in {
+        "other_family",
+        "other_service",
+        "other_pager",
+        "existing",
+        "existing_omitted",
+        "released",
+    }:
+        assigned_family_id = family_id
+        assigned_service_id = service_id
+        assigned_pager_id = pager_id
+
+        if scenario == "other_family":
+            assigned_family_id = uuid4()
+            verification_session.add(
+                FamilyModel(
+                    id=assigned_family_id,
+                    is_active=True,
+                )
+            )
+
+        if scenario == "other_service":
+            assigned_service_id = create_pager_test_service(
+                verification_session,
+            )
+
+        if scenario == "other_pager":
+            assigned_pager_id = uuid4()
+            verification_session.add(
+                PagerModel(
+                    id=assigned_pager_id,
+                    code="1-02",
+                    is_active=True,
+                )
+            )
+
+        verification_session.flush()
+
+        existing_assignment_id = uuid4()
+
+        verification_session.add(
+            PagerAssignmentModel(
+                id=existing_assignment_id,
+                pager_id=assigned_pager_id,
+                family_id=assigned_family_id,
+                service_id=assigned_service_id,
+                assigned_at=datetime(2026, 10, 17, 9, 0),
+                released_at=(
+                    datetime(2026, 10, 17, 9, 30) if scenario == "released" else None
+                ),
+            )
+        )
+
+        verification_session.commit()
+
+    occurred_at = datetime(2026, 10, 17, 10, 0)
+
+    payload = {
+        "child_id": str(child_id),
+        "session_id": str(session_id),
+        "occurred_at": occurred_at.isoformat(),
+    }
+
+    if scenario in {"null", "required_null"}:
+        payload["pager_id"] = None
+    elif scenario == "invalid_uuid":
+        payload["pager_id"] = "invalid-uuid"
+    elif scenario not in {
+        "omitted",
+        "existing_omitted",
+        "required_omitted",
+    }:
+        payload["pager_id"] = str(pager_id)
+
+    response = client.post(
+        "/api/check-ins",
+        headers=headers,
+        json=payload,
+    )
+
+    assert response.status_code == expected_status, response.text
+
+    verification_session.expire_all()
+
+    attendances = verification_session.scalars(
+        select(AttendanceModel).where(
+            AttendanceModel.child_id == child_id,
+        )
+    ).all()
+
+    assignments = verification_session.scalars(select(PagerAssignmentModel)).all()
+
+    if expected_status == 201:
+        assert len(attendances) == 1
+        assert response.json() == {
+            "attendance_id": str(attendances[0].id),
+        }
+        assert attendances[0].session_id == session_id
+        assert attendances[0].checked_in_at == occurred_at
+        assert attendances[0].checked_out_at is None
+    else:
+        assert attendances == []
+
+    new_assignments = [
+        assignment
+        for assignment in assignments
+        if assignment.id != existing_assignment_id
+    ]
+
+    if scenario in {"available", "released", "required_available"}:
+        assert len(new_assignments) == 1
+
+        assignment = new_assignments[0]
+
+        assert assignment.pager_id == pager_id
+        assert assignment.family_id == family_id
+        assert assignment.service_id == service_id
+        assert assignment.assigned_at == occurred_at
+        assert assignment.released_at is None
+    else:
+        assert new_assignments == []
+
+    if existing_assignment_id is not None:
+        existing = verification_session.get(
+            PagerAssignmentModel,
+            existing_assignment_id,
+        )
+
+        assert existing is not None
+        assert existing.assigned_at == datetime(2026, 10, 17, 9, 0)
+        assert existing.released_at == (
+            datetime(2026, 10, 17, 9, 30) if scenario == "released" else None
+        )
+
+    expected_details = {
+        "required_omitted": "Pager is required",
+        "required_null": "Pager is required",
+        "unknown": "Pager not found",
+        "inactive": "Pager is inactive",
+        "other_family": "Pager already assigned",
+        "other_service": "Pager already assigned",
+        "other_pager": "Pager already assigned",
+        "closed_session": "Session is not open",
+    }
+
+    if scenario in expected_details:
+        assert response.json()["detail"] == expected_details[scenario]
+
+
+def test_check_in_pager_assignment_rolls_back_on_failure(
+    api_client: tuple[TestClient, Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from church_city_kids.infrastructure.persistence.repositories import (
+        SqlAlchemyCheckInRepository,
+    )
+
+    client, verification_session = api_client
+    headers = create_authenticated_headers(verification_session)
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(
+        PagerModel(
+            id=pager_id,
+            code="1-01",
+            is_active=True,
+        )
+    )
+
+    verification_session.commit()
+
+    original_add_attendance = SqlAlchemyCheckInRepository.add_attendance
+
+    def fail_after_flush(self, attendance):
+        original_add_attendance(self, attendance)
+        self._session.flush()
+        raise RuntimeError("Simulated persistence failure")
+
+    monkeypatch.setattr(
+        SqlAlchemyCheckInRepository,
+        "add_attendance",
+        fail_after_flush,
+    )
+
+    response = client.post(
+        "/api/check-ins",
+        headers=headers,
+        json={
+            "child_id": str(child_id),
+            "session_id": str(session_id),
+            "occurred_at": "2026-10-17T10:00:00",
+            "pager_id": str(pager_id),
+        },
+    )
+
+    assert response.status_code == 500
+
+    verification_session.expire_all()
+
+    assert verification_session.scalars(select(AttendanceModel)).all() == []
+
+    assert verification_session.scalars(select(PagerAssignmentModel)).all() == []
+
+
+def create_pager_check_in_sibling(
+    session: Session,
+    child_id: UUID,
+    session_id: UUID,
+) -> tuple[UUID, UUID]:
+    child = session.get(ChildModel, child_id)
+    original_session = session.get(SessionModel, session_id)
+
+    assert child is not None
+    assert original_session is not None
+
+    sibling_id = uuid4()
+    room_id = uuid4()
+    sibling_session_id = uuid4()
+
+    session.add(
+        RoomModel(
+            id=room_id,
+            name="Sala 2",
+            normalized_name="sala 2",
+            is_active=True,
+        )
+    )
+
+    session.flush()
+
+    session.add_all(
+        [
+            ChildModel(
+                id=sibling_id,
+                family_id=child.family_id,
+                full_name="Pedro Silva",
+                birth_date=date(2018, 5, 10),
+                is_active=True,
+            ),
+            SessionModel(
+                id=sibling_session_id,
+                service_id=original_session.service_id,
+                room_id=room_id,
+                name="Kids 6-11",
+                min_age_years=6,
+                max_age_years=11,
+                status="open",
+            ),
+        ]
+    )
+
+    session.commit()
+
+    return sibling_id, sibling_session_id
+
+
+def make_pager_check_in_payload(
+    child_id: UUID,
+    session_id: UUID,
+    pager_id: UUID | None,
+) -> dict[str, str | None]:
+    return {
+        "child_id": str(child_id),
+        "session_id": str(session_id),
+        "occurred_at": "2026-10-17T10:00:00",
+        "pager_id": str(pager_id) if pager_id is not None else None,
+    }
+
+
+@pytest.mark.parametrize("select_same_pager", [True, False])
+def test_check_in_siblings_share_pager_across_rooms(
+    api_client: tuple[TestClient, Session],
+    select_same_pager: bool,
+) -> None:
+    client, verification_session = api_client
+    headers = create_authenticated_headers(verification_session)
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+    )
+
+    sibling_id, sibling_session_id = create_pager_check_in_sibling(
+        verification_session,
+        child_id,
+        session_id,
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(PagerModel(id=pager_id, code="1-01", is_active=True))
+    verification_session.commit()
+
+    first = client.post(
+        "/api/check-ins",
+        headers=headers,
+        json=make_pager_check_in_payload(
+            child_id,
+            session_id,
+            pager_id,
+        ),
+    )
+
+    second = client.post(
+        "/api/check-ins",
+        headers=headers,
+        json=make_pager_check_in_payload(
+            sibling_id,
+            sibling_session_id,
+            pager_id if select_same_pager else None,
+        ),
+    )
+
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+
+    verification_session.expire_all()
+
+    attendances = verification_session.scalars(select(AttendanceModel)).all()
+
+    assignments = verification_session.scalars(select(PagerAssignmentModel)).all()
+
+    assert len(attendances) == 2
+    assert {item.child_id for item in attendances} == {
+        child_id,
+        sibling_id,
+    }
+    assert {item.session_id for item in attendances} == {
+        session_id,
+        sibling_session_id,
+    }
+
+    assert len(assignments) == 1
+    assert assignments[0].pager_id == pager_id
+    assert assignments[0].released_at is None
+
+    child = verification_session.get(ChildModel, child_id)
+    original_session = verification_session.get(
+        SessionModel,
+        session_id,
+    )
+
+    assert child is not None
+    assert original_session is not None
+    assert assignments[0].family_id == child.family_id
+    assert assignments[0].service_id == original_session.service_id
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "different_families",
+        "different_pagers",
+        "same_family_same_pager",
+    ],
+)
+def test_concurrent_check_in_pager_assignment(
+    api_client: tuple[TestClient, Session],
+    scenario: str,
+) -> None:
+    client, verification_session = api_client
+    headers = create_authenticated_headers(verification_session)
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+    )
+
+    if scenario == "different_families":
+        first_child = verification_session.get(ChildModel, child_id)
+        assert first_child is not None
+
+        second_family_id = uuid4()
+        second_child_id = uuid4()
+        second_session_id = session_id
+
+        verification_session.add(FamilyModel(id=second_family_id, is_active=True))
+        verification_session.flush()
+
+        verification_session.add(
+            ChildModel(
+                id=second_child_id,
+                family_id=second_family_id,
+                full_name="Another Child",
+                birth_date=first_child.birth_date,
+                is_active=True,
+            )
+        )
+        verification_session.commit()
+    else:
+        second_child_id, second_session_id = create_pager_check_in_sibling(
+            verification_session,
+            child_id,
+            session_id,
+        )
+
+    pager_id = uuid4()
+    second_pager_id = pager_id
+
+    verification_session.add(PagerModel(id=pager_id, code="1-01", is_active=True))
+
+    if scenario == "different_pagers":
+        second_pager_id = uuid4()
+        verification_session.add(
+            PagerModel(
+                id=second_pager_id,
+                code="1-02",
+                is_active=True,
+            )
+        )
+
+    verification_session.commit()
+
+    barrier = Barrier(2)
+
+    def submit(payload: dict[str, str | None]) -> int:
+        barrier.wait(timeout=10)
+        response = client.post(
+            "/api/check-ins",
+            headers=headers,
+            json=payload,
+        )
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(
+            submit,
+            make_pager_check_in_payload(
+                child_id,
+                session_id,
+                pager_id,
+            ),
+        )
+
+        second = executor.submit(
+            submit,
+            make_pager_check_in_payload(
+                second_child_id,
+                second_session_id,
+                second_pager_id,
+            ),
+        )
+
+        statuses = sorted([first.result(timeout=20), second.result(timeout=20)])
+
+    if scenario == "same_family_same_pager":
+        assert statuses == [201, 201]
+        expected_attendances = 2
+    else:
+        assert statuses == [201, 409]
+        expected_attendances = 1
+
+    verification_session.expire_all()
+
+    attendances = verification_session.scalars(select(AttendanceModel)).all()
+
+    assignments = verification_session.scalars(select(PagerAssignmentModel)).all()
+
+    assert len(attendances) == expected_attendances
+    assert len(assignments) == 1
+
+    assignment = assignments[0]
+
+    assert assignment.released_at is None
+
+    for attendance in attendances:
+        checked_in_child = verification_session.get(
+            ChildModel,
+            attendance.child_id,
+        )
+        checked_in_session = verification_session.get(
+            SessionModel,
+            attendance.session_id,
+        )
+
+        assert checked_in_child is not None
+        assert checked_in_session is not None
+        assert assignment.family_id == checked_in_child.family_id
+        assert assignment.service_id == checked_in_session.service_id
+
+
+def test_concurrent_check_in_and_pager_deactivation(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, verification_session = api_client
+
+    volunteer_headers = create_authenticated_headers(
+        verification_session,
+    )
+
+    admin_headers = create_authenticated_headers(
+        verification_session,
+        role="admin",
+    )
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(PagerModel(id=pager_id, code="1-01", is_active=True))
+    verification_session.commit()
+
+    barrier = Barrier(2)
+
+    def submit_check_in() -> int:
+        barrier.wait(timeout=10)
+
+        response = client.post(
+            "/api/check-ins",
+            headers=volunteer_headers,
+            json=make_pager_check_in_payload(
+                child_id,
+                session_id,
+                pager_id,
+            ),
+        )
+
+        return response.status_code
+
+    def deactivate_pager() -> int:
+        barrier.wait(timeout=10)
+
+        response = client.patch(
+            f"/api/admin/pagers/{pager_id}",
+            headers=admin_headers,
+            json={"is_active": False},
+        )
+
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        check_in_future = executor.submit(submit_check_in)
+        deactivate_future = executor.submit(deactivate_pager)
+
+        check_in_status = check_in_future.result(timeout=20)
+        deactivate_status = deactivate_future.result(timeout=20)
+
+    assert (check_in_status, deactivate_status) in {
+        (201, 409),
+        (409, 200),
+    }
+
+    verification_session.expire_all()
+
+    pager = verification_session.get(PagerModel, pager_id)
+    assert pager is not None
+
+    assignments = verification_session.scalars(select(PagerAssignmentModel)).all()
+
+    attendances = verification_session.scalars(select(AttendanceModel)).all()
+
+    if check_in_status == 201:
+        assert pager.is_active
+        assert len(assignments) == 1
+        assert assignments[0].pager_id == pager_id
+        assert assignments[0].released_at is None
+        assert len(attendances) == 1
+    else:
+        assert not pager.is_active
+        assert assignments == []
+        assert attendances == []
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "single_child",
+        "siblings",
+        "concurrent_siblings",
+        "unauthorized",
+        "rollback",
+        "before_assignment",
+    ],
+)
+def test_check_out_releases_family_pager(
+    api_client: tuple[TestClient, Session],
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    from church_city_kids.infrastructure.persistence.repositories import (
+        SqlAlchemyCheckOutRepository,
+    )
+
+    client, verification_session = api_client
+    headers = create_authenticated_headers(verification_session)
+
+    child_id, session_id = create_check_in_scenario(
+        verification_session,
+    )
+
+    guardian_id = create_authorized_guardian(
+        verification_session,
+        child_id,
+    )
+
+    pager_id = uuid4()
+
+    verification_session.add(PagerModel(id=pager_id, code="1-01", is_active=True))
+    verification_session.commit()
+
+    response = client.post(
+        "/api/check-ins",
+        headers=headers,
+        json=make_pager_check_in_payload(
+            child_id,
+            session_id,
+            pager_id,
+        ),
+    )
+
+    assert response.status_code == 201, response.text
+    attendance_id = UUID(response.json()["attendance_id"])
+
+    sibling_attendance_id = None
+    sibling_guardian_id = None
+
+    if scenario in {"siblings", "concurrent_siblings"}:
+        sibling_id, sibling_session_id = create_pager_check_in_sibling(
+            verification_session,
+            child_id,
+            session_id,
+        )
+
+        sibling_guardian_id = create_authorized_guardian(
+            verification_session,
+            sibling_id,
+        )
+
+        response = client.post(
+            "/api/check-ins",
+            headers=headers,
+            json=make_pager_check_in_payload(
+                sibling_id,
+                sibling_session_id,
+                pager_id,
+            ),
+        )
+
+        assert response.status_code == 201, response.text
+        sibling_attendance_id = UUID(response.json()["attendance_id"])
+
+    assignment = verification_session.scalar(select(PagerAssignmentModel))
+    assert assignment is not None
+    assignment_id = assignment.id
+    service_id = assignment.service_id
+
+    if scenario == "before_assignment":
+        assignment.assigned_at = datetime(2026, 10, 17, 12, 0)
+        verification_session.commit()
+
+    if scenario == "rollback":
+        original_save = SqlAlchemyCheckOutRepository.save_attendance
+
+        def fail_after_flush(self, attendance):
+            original_save(self, attendance)
+            self._session.flush()
+            raise RuntimeError("Simulated checkout failure")
+
+        monkeypatch.setattr(
+            SqlAlchemyCheckOutRepository,
+            "save_attendance",
+            fail_after_flush,
+        )
+
+    def submit_checkout(
+        attendance: UUID,
+        guardian: UUID,
+        occurred_at: str,
+    ) -> int:
+        response = client.post(
+            "/api/check-outs",
+            headers=headers,
+            json={
+                "attendance_id": str(attendance),
+                "guardian_id": str(guardian),
+                "occurred_at": occurred_at,
+            },
+        )
+        return response.status_code
+
+    if scenario == "concurrent_siblings":
+        assert sibling_attendance_id is not None
+        assert sibling_guardian_id is not None
+
+        barrier = Barrier(2)
+
+        def concurrent_checkout(
+            attendance: UUID,
+            guardian: UUID,
+        ) -> int:
+            barrier.wait(timeout=10)
+            return submit_checkout(
+                attendance,
+                guardian,
+                "2026-10-17T11:00:00",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(
+                concurrent_checkout,
+                attendance_id,
+                guardian_id,
+            )
+            second = executor.submit(
+                concurrent_checkout,
+                sibling_attendance_id,
+                sibling_guardian_id,
+            )
+
+            assert first.result(timeout=20) == 200
+            assert second.result(timeout=20) == 200
+
+    else:
+        checkout_status = submit_checkout(
+            attendance_id,
+            uuid4() if scenario == "unauthorized" else guardian_id,
+            "2026-10-17T11:00:00",
+        )
+
+        expected_status = {
+            "unauthorized": 403,
+            "rollback": 500,
+            "before_assignment": 422,
+        }.get(scenario, 200)
+
+        assert checkout_status == expected_status
+
+    verification_session.expire_all()
+
+    assignment = verification_session.get(
+        PagerAssignmentModel,
+        assignment_id,
+    )
+    attendance = verification_session.get(
+        AttendanceModel,
+        attendance_id,
+    )
+
+    assert assignment is not None
+    assert attendance is not None
+
+    if scenario in {
+        "unauthorized",
+        "rollback",
+        "before_assignment",
+    }:
+        assert attendance.checked_out_at is None
+        assert assignment.released_at is None
+        return
+
+    assert attendance.checked_out_at == datetime(
+        2026,
+        10,
+        17,
+        11,
+        0,
+    )
+
+    expected_release = datetime(2026, 10, 17, 11, 0)
+
+    if scenario == "siblings":
+        assert assignment.released_at is None
+        assert sibling_attendance_id is not None
+        assert sibling_guardian_id is not None
+
+        assert (
+            submit_checkout(
+                sibling_attendance_id,
+                sibling_guardian_id,
+                "2026-10-17T11:30:00",
+            )
+            == 200
+        )
+
+        expected_release = datetime(2026, 10, 17, 11, 30)
+
+    verification_session.expire_all()
+
+    assignment = verification_session.get(
+        PagerAssignmentModel,
+        assignment_id,
+    )
+
+    assert assignment is not None
+    assert assignment.released_at == expected_release
+    assert assignment.pager_id == pager_id
+
+    if sibling_attendance_id is not None:
+        sibling_attendance = verification_session.get(
+            AttendanceModel,
+            sibling_attendance_id,
+        )
+        assert sibling_attendance is not None
+        assert sibling_attendance.checked_out_at is not None
+
+    assignments = verification_session.scalars(select(PagerAssignmentModel)).all()
+
+    assert len(assignments) == 1
+
+    response = client.get(
+        f"/api/services/{service_id}/pagers",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    pager = next(item for item in response.json() if item["id"] == str(pager_id))
+
+    assert pager["is_available"] is True
+    assert pager["assigned_family_id"] is None
+
+
+def test_list_service_attendances_includes_family_pager(
+    api_client: tuple[TestClient, Session],
+) -> None:
+    client, db = api_client
+    headers = create_authenticated_headers(db, role="volunteer")
+
+    service_id = uuid4()
+    other_service_id = uuid4()
+    room_id = uuid4()
+    session_id = uuid4()
+
+    family_ids = [uuid4() for _ in range(3)]
+    child_ids = [uuid4() for _ in range(4)]
+    pager_ids = [uuid4() for _ in range(3)]
+
+    now = datetime(2026, 12, 19, 18, 0)
+
+    db.add_all([FamilyModel(id=family_id, is_active=True) for family_id in family_ids])
+
+    db.add_all(
+        [
+            ServiceModel(
+                id=service_id,
+                name="Sunday Service",
+                starts_at=now,
+                ends_at=None,
+            ),
+            ServiceModel(
+                id=other_service_id,
+                name="Other Service",
+                starts_at=now,
+                ends_at=None,
+            ),
+            RoomModel(
+                id=room_id,
+                name="Kids",
+                is_active=True,
+            ),
+        ]
+    )
+    db.flush()
+
+    db.add(
+        SessionModel(
+            id=session_id,
+            service_id=service_id,
+            room_id=room_id,
+            name="Kids Session",
+            min_age_years=3,
+            max_age_years=10,
+            status="OPEN",
+        )
+    )
+    db.flush()
+
+    db.add_all(
+        [
+            ChildModel(
+                id=child_id,
+                family_id=family_id,
+                full_name=f"Child {index}",
+                birth_date=date(2020, 1, 1),
+                is_active=True,
+            )
+            for index, (child_id, family_id) in enumerate(
+                zip(
+                    child_ids,
+                    [
+                        family_ids[0],
+                        family_ids[0],
+                        family_ids[1],
+                        family_ids[2],
+                    ],
+                    strict=True,
+                ),
+                start=1,
+            )
+        ]
+    )
+
+    db.add_all(
+        [
+            PagerModel(
+                id=pager_id,
+                code=f"TEST-PAGER-{index}",
+                is_active=True,
+            )
+            for index, pager_id in enumerate(pager_ids, start=1)
+        ]
+    )
+    db.flush()
+
+    db.add_all(
+        [
+            AttendanceModel(
+                id=uuid4(),
+                child_id=child_id,
+                session_id=session_id,
+                checked_in_at=now,
+                checked_out_at=None,
+                checked_out_by_guardian_id=None,
+            )
+            for child_id in child_ids
+        ]
+    )
+
+    db.add_all(
+        [
+            # Family 0: active pager in current service.
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=pager_ids[0],
+                family_id=family_ids[0],
+                service_id=service_id,
+                assigned_at=now,
+                released_at=None,
+            ),
+            # Family 1: previously released pager.
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=pager_ids[1],
+                family_id=family_ids[1],
+                service_id=service_id,
+                assigned_at=now,
+                released_at=now.replace(hour=19),
+            ),
+            # Family 2: active pager in another service.
+            PagerAssignmentModel(
+                id=uuid4(),
+                pager_id=pager_ids[2],
+                family_id=family_ids[2],
+                service_id=other_service_id,
+                assigned_at=now,
+                released_at=None,
+            ),
+        ]
+    )
+
+    db.commit()
+
+    response = client.get(
+        f"/api/services/{service_id}/attendances",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    pager_by_child = {item["child_id"]: item["pager_code"] for item in response.json()}
+
+    assert len(pager_by_child) == 4
+
+    # Siblings share their family's active pager.
+    assert pager_by_child[str(child_ids[0])] == "TEST-PAGER-1"
+    assert pager_by_child[str(child_ids[1])] == "TEST-PAGER-1"
+
+    # Released assignments are excluded.
+    assert pager_by_child[str(child_ids[2])] is None
+
+    # Assignments from another service are excluded.
+    assert pager_by_child[str(child_ids[3])] is None

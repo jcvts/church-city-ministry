@@ -96,11 +96,16 @@ from church_city_kids.application.change_password import (
 from church_city_kids.application.check_in import (
     CheckInRequest,
     ChildNotFoundError,
+    PagerRequiredError,
     SessionNotFoundError,
     check_in_child,
 )
+from church_city_kids.application.check_in import (
+    PagerNotFoundError as CheckInPagerNotFoundError,
+)
 from church_city_kids.application.check_out import (
     AttendanceNotFoundError,
+    CheckOutBeforePagerAssignmentError,
     CheckOutRequest,
     check_out_child,
 )
@@ -253,7 +258,9 @@ from church_city_kids.domain.errors import (
     GuardianNotAuthorizedForPickupError,
     InvalidAgeRangeError,
     InvalidSessionStatusTransitionError,
+    PagerAlreadyAssignedError,
     PagerCodeAlreadyExistsError,
+    PagerInactiveError,
     RoomAlreadyAssignedInServiceError,
     RoomInactiveError,
     RoomNameAlreadyExistsError,
@@ -963,6 +970,7 @@ def get_service_attendances(
             "child_name": item.child_name,
             "room_id": str(item.room_id),
             "room_name": item.room_name,
+            "pager_code": item.pager_code,
             "checked_in_at": item.checked_in_at.isoformat(),
             "checked_out_at": (
                 item.checked_out_at.isoformat()
@@ -1067,6 +1075,8 @@ def update_pager_status_endpoint(
 ) -> dict[str, str]:
     repository = SqlAlchemyUpdatePagerStatusRepository(session)
 
+    _pager_operation_lock.acquire()
+
     try:
         update_pager_status(
             UpdatePagerStatusRequest(
@@ -1095,6 +1105,9 @@ def update_pager_status_endpoint(
     except Exception:
         session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return {"status": "updated"}
 
@@ -1556,6 +1569,9 @@ def remove_volunteer_assignment_endpoint(
         raise
 
 
+_pager_operation_lock = Lock()
+
+
 @app.post(
     "/api/check-ins",
     response_model=CheckInResponse,
@@ -1568,12 +1584,15 @@ def check_in_child_endpoint(
 ) -> CheckInResponse:
     repository = SqlAlchemyCheckInRepository(db_session)
 
+    _pager_operation_lock.acquire()
+
     try:
         result = check_in_child(
             CheckInRequest(
                 child_id=body.child_id,
                 session_id=body.session_id,
                 occurred_at=body.occurred_at,
+                pager_id=body.pager_id,
             ),
             repository,
         )
@@ -1614,6 +1633,34 @@ def check_in_child_endpoint(
             detail=details[type(exc)],
         ) from exc
 
+    except PagerRequiredError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pager is required",
+        ) from exc
+
+    except CheckInPagerNotFoundError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pager not found",
+        ) from exc
+
+    except (PagerAlreadyAssignedError, PagerInactiveError) as exc:
+        db_session.rollback()
+
+        detail = (
+            "Pager is inactive"
+            if isinstance(exc, PagerInactiveError)
+            else "Pager already assigned"
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+        ) from exc
+
     except ChildAgeOutOfRangeError as exc:
         db_session.rollback()
         raise HTTPException(
@@ -1621,9 +1668,19 @@ def check_in_child_endpoint(
             detail="Child age is out of range",
         ) from exc
 
+    except PagerRequiredError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Pager is required",
+        ) from exc
+
     except Exception:
         db_session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return CheckInResponse(attendance_id=result.attendance_id)
 
@@ -1639,6 +1696,8 @@ def check_out_child_endpoint(
     _auth: Annotated[User, Depends(require_bearer_token)],
 ) -> CheckOutResponse:
     repository = SqlAlchemyCheckOutRepository(db_session)
+
+    _pager_operation_lock.acquire()
 
     try:
         result = check_out_child(
@@ -1673,6 +1732,13 @@ def check_out_child_endpoint(
             detail="Check-out cannot occur before check-in",
         ) from exc
 
+    except CheckOutBeforePagerAssignmentError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Check-out cannot occur before pager assignment",
+        ) from exc
+
     except GuardianNotAuthorizedForPickupError as exc:
         db_session.rollback()
         raise HTTPException(
@@ -1683,6 +1749,9 @@ def check_out_child_endpoint(
     except Exception:
         db_session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return CheckOutResponse(attendance_id=result.attendance_id)
 

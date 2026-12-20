@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import AttendanceHistory from './AttendanceHistory'
 
 export type ReceptionChild = {
   id: string
@@ -283,6 +284,7 @@ export default function FamilyManagement({
   const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<FamilyProfile[] | null>(null)
   const [family, setFamily] = useState<FamilyProfile | null>(null)
+  const [historyChild, setHistoryChild] = useState<FamilyChild | null>(null)
   const [familyId, setFamilyId] = useState(initialFamilyId ?? '')
   const [children, setChildren] = useState<ChildRow[]>([
     {
@@ -583,6 +585,17 @@ export default function FamilyManagement({
       >
         {active ? 'Desativar' : 'Reativar'}
       </button>
+    )
+  }
+
+  if (historyChild) {
+    return (
+      <AttendanceHistory
+        mode="individual"
+        accessToken={accessToken}
+        child={historyChild}
+        onBack={() => setHistoryChild(null)}
+      />
     )
   }
 
@@ -914,6 +927,14 @@ export default function FamilyManagement({
                         }
                       >
                         Editar
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={busy || editor !== null}
+                        onClick={() => setHistoryChild(child)}
+                      >
+                        Histórico
                       </button>
                       {statusButton(
                         'child',

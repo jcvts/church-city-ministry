@@ -3,10 +3,11 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import UTC, date, datetime, time, timedelta
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -96,6 +97,12 @@ from church_city_kids.application.assign_volunteer import (
 from church_city_kids.application.assign_volunteer import (
     VolunteerNotFoundError as AssignVolunteerNotFoundError,
 )
+from church_city_kids.application.attendance_history import (
+    AttendanceHistoryPage,
+    HistoryChild,
+    HistoryFilters,
+    HistoryOptions,
+)
 from church_city_kids.application.attendance_regularization import (
     PendingAttendanceReport,
     ReceptionServiceNotFoundError,
@@ -103,6 +110,13 @@ from church_city_kids.application.attendance_regularization import (
     confirm_previous_pager_return,
     get_pending_attendances,
     regularize_pending_attendances,
+)
+from church_city_kids.application.attendance_reports import (
+    HistoryStatistics,
+    ReportTooLargeError,
+    build_statistics,
+    export_csv,
+    export_xlsx,
 )
 from church_city_kids.application.authenticate_user import authenticate_user
 from church_city_kids.application.change_password import (
@@ -312,6 +326,9 @@ from church_city_kids.domain.errors import (
     VolunteerInactiveError,
 )
 from church_city_kids.domain.user import User
+from church_city_kids.infrastructure.persistence.attendance_history import (
+    SqlAlchemyAttendanceHistoryRepository,
+)
 from church_city_kids.infrastructure.persistence.automatic_backup import (
     AutomaticBackupManager,
 )
@@ -610,6 +627,118 @@ def get_child_attendance_history_endpoint(
         }
         for item in history
     ]
+
+
+def _history_filters(
+    start_date: date | None = None,
+    end_date: date | None = None,
+    service_id: UUID | None = None,
+    room_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> HistoryFilters:
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(
+            status_code=422, detail="Start date must be on or before end date"
+        )
+    return HistoryFilters(
+        start_date=start_date,
+        end_date=end_date,
+        service_id=service_id,
+        room_id=room_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/attendance-history/children")
+def search_attendance_history_children_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+    name: Annotated[str, Query(min_length=2, max_length=200)],
+) -> list[HistoryChild]:
+    name = name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Enter at least two characters")
+    return SqlAlchemyAttendanceHistoryRepository(session).search_children(name)
+
+
+@app.get("/api/children/{child_id}/attendance-history")
+def individual_attendance_history_endpoint(
+    child_id: UUID,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+    filters: Annotated[HistoryFilters, Depends(_history_filters)],
+) -> AttendanceHistoryPage:
+    repository = SqlAlchemyAttendanceHistoryRepository(session)
+    if not repository.child_exists(child_id):
+        raise HTTPException(status_code=404, detail="Child not found")
+    return repository.list_history(filters, child_id=child_id)
+
+
+@app.get("/api/admin/attendance-history")
+def consolidated_attendance_history_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+    filters: Annotated[HistoryFilters, Depends(_history_filters)],
+    child_id: UUID | None = None,
+) -> AttendanceHistoryPage:
+    return SqlAlchemyAttendanceHistoryRepository(session).list_history(
+        filters, child_id=child_id
+    )
+
+
+@app.get("/api/admin/attendance-history/options")
+def attendance_history_options_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> HistoryOptions:
+    return SqlAlchemyAttendanceHistoryRepository(session).options()
+
+
+@app.get("/api/admin/attendance-history/statistics")
+def attendance_history_statistics_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+    filters: Annotated[HistoryFilters, Depends(_history_filters)],
+    child_id: UUID | None = None,
+) -> HistoryStatistics:
+    history = SqlAlchemyAttendanceHistoryRepository(session).list_history(
+        filters, child_id=child_id, all_records=True
+    )
+    return build_statistics(history.items)
+
+
+@app.get("/api/admin/attendance-history/export", response_class=Response)
+def attendance_history_export_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+    filters: Annotated[HistoryFilters, Depends(_history_filters)],
+    format: Literal["csv", "xlsx"] = "csv",
+    child_id: UUID | None = None,
+) -> Response:
+    history = SqlAlchemyAttendanceHistoryRepository(session).list_history(
+        filters, child_id=child_id, all_records=True
+    )
+    if format == "csv":
+        content = export_csv(history.items)
+        media_type = "text/csv"
+    else:
+        try:
+            content = export_xlsx(history.items)
+        except ReportTooLargeError as exc:
+            raise HTTPException(
+                status_code=422, detail="Select a smaller period for Excel export"
+            ) from exc
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="presencas.{format}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/families")

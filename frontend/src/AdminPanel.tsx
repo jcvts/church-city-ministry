@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import RecurringServices from './RecurringServices'
+import AttendanceHistory from './AttendanceHistory'
 import {
   RoomManagement,
   UserManagement,
@@ -28,6 +29,7 @@ type AdminView =
   | 'rooms'
   | 'pagers'
   | 'recurring'
+  | 'history'
 
 function responseError(response: Response, fallback: string): Error {
   if (response.status === 401) {
@@ -429,6 +431,16 @@ function PagerInventory({ accessToken }: { accessToken: string }) {
 export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
   const [view, setView] = useState<AdminView>('menu')
 
+  if (view === 'history') {
+    return (
+      <AttendanceHistory
+        mode="consolidated"
+        accessToken={accessToken}
+        onBack={() => setView('menu')}
+      />
+    )
+  }
+
   if (view === 'recurring') {
     return (
       <RecurringServices
@@ -504,6 +516,16 @@ export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
             >
               <strong>Cultos recorrentes</strong>
               <span>Gerenciar a programação dos cultos.</span>
+            </button>
+            <button
+              className="service-card"
+              type="button"
+              onClick={() => setView('history')}
+            >
+              <strong>Histórico de presenças</strong>
+              <span>
+                Consultar registros de entrada, saída e regularização.
+              </span>
             </button>
           </div>
         )}

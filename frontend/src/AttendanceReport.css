@@ -1,0 +1,140 @@
+.history-report-totals,
+.history-report-statuses {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.history-report-totals {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.history-report-statuses {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.history-report-totals > div,
+.history-report-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.history-report-totals > div {
+  background: #f7f4fb;
+  color: var(--color-primary);
+  border: 1px solid #e5dfed;
+}
+
+.history-report-totals strong {
+  font-size: 1.8rem;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-report-status strong {
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-report-totals span,
+.history-report-status span {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.history-breakdowns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.history-breakdown {
+  border: 1px solid #e5e2eb;
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.history-breakdown summary {
+  cursor: pointer;
+  padding: 14px;
+  font-weight: 600;
+}
+
+.history-breakdown > p {
+  margin: 0 14px 14px;
+}
+
+.history-breakdown-scroll {
+  overflow: auto;
+  max-height: 300px;
+  border-top: 1px solid #e5e2eb;
+}
+
+.history-breakdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.history-breakdown th,
+.history-breakdown td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid #e5e2eb;
+  overflow-wrap: anywhere;
+}
+
+.history-breakdown th {
+  position: sticky;
+  top: 0;
+  background: #f3f1f7;
+}
+
+.history-breakdown th:not(:first-child),
+.history-breakdown td:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-breakdown tr:last-child td {
+  border-bottom: 0;
+}
+
+.history-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.history-export-actions > span {
+  flex: 1;
+}
+
+.history-export-actions + .history-error {
+  margin-top: 12px;
+}
+
+@media (max-width: 650px) {
+  .history-report-totals,
+  .history-report-statuses {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .history-breakdowns {
+    grid-template-columns: 1fr;
+  }
+
+  .history-export-actions > span {
+    flex-basis: 100%;
+  }
+}

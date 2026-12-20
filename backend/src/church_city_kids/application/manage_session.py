@@ -44,6 +44,20 @@ def open_session(
     )
 
 
+def reopen_session(
+    session_id: UUID,
+    repository: ManageSessionRepository,
+) -> ManageSessionResult:
+    session = repository.get_session(session_id)
+    if session is None:
+        raise SessionNotFoundError()
+
+    session.reopen()
+    repository.save_session(session)
+
+    return ManageSessionResult(session_id=session.id, status=session.status.value)
+
+
 def close_session(
     session_id: UUID,
     repository: ManageSessionRepository,

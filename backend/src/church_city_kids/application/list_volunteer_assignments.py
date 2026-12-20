@@ -7,7 +7,7 @@ from uuid import UUID
 class VolunteerAssignmentItem:
     assignment_id: UUID
     service_id: UUID
-    session_id: UUID
+    session_id: UUID | None
     volunteer_id: UUID
     volunteer_name: str
     role: str | None

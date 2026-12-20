@@ -23,6 +23,7 @@ type SessionSelectionProps = {
   service: Service
   onBack: () => void
   onSelectSession: (session: Session) => void
+  onOpenSchedule: () => void
 }
 
 function formatTime(value: string): string {
@@ -34,6 +35,7 @@ function formatStatus(status: string): string {
     scheduled: 'Agendada',
     open: 'Aberta',
     closed: 'Encerrada',
+    cancelled: 'Cancelada',
   }
 
   return labels[status] ?? status
@@ -44,6 +46,7 @@ export default function SessionSelection({
   service,
   onBack,
   onSelectSession,
+  onOpenSchedule,
 }: SessionSelectionProps) {
   const [sessions, setSessions] = useState<Session[]>([])
   const [rooms, setRooms] = useState<Room[]>([])
@@ -78,10 +81,7 @@ export default function SessionSelection({
         }
 
         const [sessionsData, roomsData]: [Session[], Room[]] =
-          await Promise.all([
-            sessionsResponse.json(),
-            roomsResponse.json(),
-          ])
+          await Promise.all([sessionsResponse.json(), roomsResponse.json()])
 
         setSessions(sessionsData)
         setRooms(roomsData)
@@ -104,8 +104,7 @@ export default function SessionSelection({
 
   function getRoomName(session: Session): string {
     return (
-      rooms.find((room) => room.id === session.room_id)?.name ??
-      session.name
+      rooms.find((room) => room.id === session.room_id)?.name ?? session.name
     )
   }
 
@@ -130,26 +129,37 @@ export default function SessionSelection({
             <h1>{service.name}</h1>
             <p>
               {formatTime(service.starts_at)}
-              {service.ends_at
-                ? ` – ${formatTime(service.ends_at)}`
-                : ''}
+              {service.ends_at ? ` – ${formatTime(service.ends_at)}` : ''}
             </p>
           </div>
         </div>
 
         <div className="sessions-section-heading">
-          <h2>Salas e sessões</h2>
-          <p>Selecione uma sala para continuar.</p>
+          <div>
+            <h2>Salas e sessões</h2>
+            <p>Selecione uma sala para continuar.</p>
+          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={onOpenSchedule}
+          >
+            Escala e atuação dos voluntários
+          </button>
         </div>
 
-        {isLoading && (
-          <p role="status">Carregando sessões...</p>
+        {isLoading && <p role="status">Carregando sessões...</p>}
+
+        {error && (
+          <p role="alert" className="login-error">
+            {error}
+          </p>
         )}
 
-        {error && <p role="alert" className="login-error">{error}</p>}
-
         {!isLoading && !error && sessions.length === 0 && (
-          <p>Nenhuma sessão encontrada para este culto.</p>
+          <p className="service-empty">
+            Nenhuma sessão encontrada para este culto.
+          </p>
         )}
 
         {!isLoading && !error && sessions.length > 0 && (
@@ -162,26 +172,18 @@ export default function SessionSelection({
                 onClick={() => onSelectSession(session)}
               >
                 <div className="session-card-top">
-                  <span className="session-room-icon" aria-hidden="true">
-                    {getRoomName(session).toLowerCase().includes('sala')
-                      ? '🏫'
-                      : '🚪'}
-                  </span>
+                  <strong>{getRoomName(session)}</strong>
 
                   <span className={`session-status status-${session.status}`}>
                     {formatStatus(session.status)}
                   </span>
                 </div>
 
-                <strong>{getRoomName(session)}</strong>
-
                 <span className="session-age-range">
                   {session.min_age_years}–{session.max_age_years} anos
                 </span>
 
-                <span className="session-card-action">
-                  Entrar na sessão →
-                </span>
+                <span className="session-card-action">Entrar na sessão →</span>
               </button>
             ))}
           </div>

@@ -32,6 +32,7 @@ from church_city_kids.api.schemas import (
     CheckOutBody,
     CheckOutResponse,
     ChildDetailsResponse,
+    ChildPhotoBody,
     ChildResponse,
     ConfirmPagerReturnBody,
     CreateFamilyBody,
@@ -78,6 +79,11 @@ from church_city_kids.api.schemas import (
     UpdateUserStatusResponse,
     UpdateVolunteerBody,
     UpdateVolunteerStatusBody,
+)
+from church_city_kids.api.session_closure import ReopenSessionBody
+from church_city_kids.api.volunteer_schedule import VolunteerScheduleBody
+from church_city_kids.api.volunteer_statistics import (
+    router as volunteer_statistics_router,
 )
 from church_city_kids.application.add_child_guardian import (
     AddChildGuardianRequest,
@@ -132,16 +138,24 @@ from church_city_kids.application.check_in import (
     PagerRequiredError,
     PendingAttendanceError,
     SessionNotFoundError,
-    check_in_child,
 )
 from church_city_kids.application.check_in import (
     PagerNotFoundError as CheckInPagerNotFoundError,
+)
+from church_city_kids.application.check_in_routing import (
+    RoomRedirectConflictError,
+    RoomRedirectRequiredError,
+    check_in_with_room_redirect,
 )
 from church_city_kids.application.check_out import (
     AttendanceNotFoundError,
     CheckOutBeforePagerAssignmentError,
     CheckOutRequest,
     check_out_child,
+)
+from church_city_kids.application.child_photos import (
+    InvalidChildPhotoError,
+    normalize_child_photo,
 )
 from church_city_kids.application.create_pager import (
     CreatePagerRequest,
@@ -179,7 +193,7 @@ from church_city_kids.application.family_management import (
     FamilyProfile,
     add_family_child,
     add_family_guardian,
-    create_family,
+    create_family_with_child_ids,
     get_family_profile,
     search_families,
     update_family_guardian_permissions,
@@ -228,6 +242,7 @@ from church_city_kids.application.manage_session import (
 from church_city_kids.application.manage_session import (
     close_session,
     open_session,
+    reopen_session,
 )
 from church_city_kids.application.registration import (
     RegisterChildRequest,
@@ -243,6 +258,9 @@ from church_city_kids.application.remove_child_guardian import (
 from church_city_kids.application.remove_volunteer_assignment import (
     VolunteerAssignmentNotFoundError,
     remove_volunteer_assignment,
+)
+from church_city_kids.application.session_closure_history import (
+    SessionClosureHistory,
 )
 from church_city_kids.application.update_child import (
     ChildNotFoundError as UpdateChildNotFoundError,
@@ -303,6 +321,14 @@ from church_city_kids.application.user_management import (
     reset_user_password,
     update_user_profile,
 )
+from church_city_kids.application.volunteer_schedule import (
+    InvalidPlanningWindowError,
+    ScheduleKind,
+    ScheduleService,
+    VolunteerSchedule,
+    can_edit_schedule,
+    dates_to_materialize,
+)
 from church_city_kids.domain.errors import (
     AttendanceAlreadyCheckedOutError,
     CheckOutBeforeCheckInError,
@@ -332,10 +358,14 @@ from church_city_kids.infrastructure.persistence.attendance_history import (
 from church_city_kids.infrastructure.persistence.automatic_backup import (
     AutomaticBackupManager,
 )
+from church_city_kids.infrastructure.persistence.child_photos import (
+    SqlAlchemyChildPhotoRepository,
+)
 from church_city_kids.infrastructure.persistence.database_config import (
     get_database_path,
 )
 from church_city_kids.infrastructure.persistence.models import (
+    ChildModel,
     RecurringServiceScheduleModel,
     ServiceModel,
     SessionModel,
@@ -379,6 +409,15 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyUpdateRoomRepository,
     SqlAlchemyUserRepository,
     SqlAlchemyVolunteerRepository,
+)
+from church_city_kids.infrastructure.persistence.session_closure_history import (
+    SqlAlchemySessionClosureHistoryRepository,
+)
+from church_city_kids.infrastructure.persistence.volunteer_schedule import (
+    ScheduleConflictError,
+    ScheduleNotFoundError,
+    SqlAlchemyVolunteerScheduleRepository,
+    service_summary,
 )
 from church_city_kids.infrastructure.security.config import get_jwt_secret_key
 from church_city_kids.infrastructure.security.jwt_tokens import JwtTokenService
@@ -474,9 +513,37 @@ app = FastAPI(
 )
 
 
+app.include_router(volunteer_statistics_router)
+
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+def _prepare_child_photo(photo: ChildPhotoBody | None) -> bytes | None:
+    if photo is None:
+        return None
+    return normalize_child_photo(photo.image_base64, photo.consent_confirmed)
+
+
+@app.get("/api/children/{child_id}/photo", response_class=Response)
+def get_child_photo_endpoint(
+    child_id: UUID,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> Response:
+    photo = SqlAlchemyChildPhotoRepository(session).get(child_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Child photo not found")
+    return Response(
+        content=photo,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.post(
@@ -492,6 +559,7 @@ def register_child_endpoint(
     repository = SqlAlchemyRegistrationRepository(session)
 
     try:
+        photo = _prepare_child_photo(body.photo)
         result = register_child(
             RegisterChildRequest(
                 child_name=body.child_name,
@@ -502,6 +570,11 @@ def register_child_endpoint(
             ),
             repository,
         )
+
+        if photo is not None:
+            SqlAlchemyChildPhotoRepository(session).replace(
+                result.child_id, photo, _auth.id
+            )
 
         session.commit()
 
@@ -799,11 +872,19 @@ def create_family_endpoint(
 ) -> FamilyProfile:
     repository = SqlAlchemyFamilyManagementRepository(session)
     with _family_management_transaction(session):
-        result = create_family(
+        photos = [_prepare_child_photo(item.photo) for item in body.children]
+        result, child_ids = create_family_with_child_ids(
             repository,
-            [FamilyChildInput(**item.model_dump()) for item in body.children],
+            [
+                FamilyChildInput(item.full_name, item.birth_date)
+                for item in body.children
+            ],
             [FamilyGuardianInput(**item.model_dump()) for item in body.guardians],
         )
+        photo_repository = SqlAlchemyChildPhotoRepository(session)
+        for child_id, photo in zip(child_ids, photos, strict=True):
+            if photo is not None:
+                photo_repository.replace(child_id, photo, _auth.id)
     return result
 
 
@@ -816,11 +897,14 @@ def add_family_child_endpoint(
 ) -> ChildResponse:
     repository = SqlAlchemyFamilyManagementRepository(session)
     with _family_management_transaction(session):
+        photo = _prepare_child_photo(body.photo)
         child = add_family_child(
             repository,
             family_id,
-            FamilyChildInput(**body.model_dump()),
+            FamilyChildInput(body.full_name, body.birth_date),
         )
+        if photo is not None:
+            SqlAlchemyChildPhotoRepository(session).replace(child.id, photo, _auth.id)
     return ChildResponse(
         id=child.id,
         family_id=child.family_id,
@@ -1189,6 +1273,143 @@ def _ensure_session_service_available(session: Session, session_id: UUID) -> Non
     session_model = session.get(SessionModel, session_id)
     if session_model is not None:
         _ensure_service_available(session, session_model.service_id)
+
+
+def _volunteer_schedule_service(db_session: Session, service_id: UUID) -> ServiceModel:
+    service = db_session.get(ServiceModel, service_id)
+    if service is None:
+        raise HTTPException(status_code=404, detail="Service not found")
+    if service.is_cancelled:
+        raise HTTPException(status_code=409, detail="Service is cancelled")
+    return service
+
+
+def _require_schedule_edit(
+    service: ServiceModel, user: User, kind: ScheduleKind
+) -> None:
+    today = date.today()
+    service_date = service.starts_at.date()
+    if can_edit_schedule(service_date, today, user.role, kind):
+        return
+    if kind == "actual" and service_date > today:
+        raise HTTPException(
+            status_code=409, detail="Future participation cannot be confirmed"
+        )
+    if kind == "planned" and service_date < today:
+        raise HTTPException(status_code=409, detail="Past schedule is read-only")
+    raise HTTPException(status_code=403, detail="Admin access required")
+
+
+@app.get("/api/admin/volunteer-schedule/services")
+def list_volunteer_schedule_services_endpoint(
+    start_date: date,
+    end_date: date,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> list[ScheduleService]:
+    try:
+        dates = dates_to_materialize(start_date, end_date, date.today())
+    except InvalidPlanningWindowError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Same generation mechanism and lock used for today's services.
+    with _recurring_service_generation_lock:
+        try:
+            for target_date in dates:
+                generate_services_for_date(db_session, target_date)
+            db_session.commit()
+        except RoomAgeRangeNotConfiguredError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception:
+            db_session.rollback()
+            raise
+
+    services = db_session.scalars(
+        select(ServiceModel)
+        .where(
+            ServiceModel.is_cancelled.is_(False),
+            ServiceModel.starts_at >= datetime.combine(start_date, time.min),
+            ServiceModel.starts_at <= datetime.combine(end_date, time.max),
+        )
+        .order_by(ServiceModel.starts_at, ServiceModel.id)
+    ).all()
+    return [service_summary(service) for service in services]
+
+
+@app.get("/api/services/{service_id}/volunteer-schedule")
+def get_volunteer_schedule_endpoint(
+    service_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    user: Annotated[User, Depends(require_bearer_token)],
+) -> VolunteerSchedule:
+    service = _volunteer_schedule_service(db_session, service_id)
+    today = date.today()
+    service_date = service.starts_at.date()
+    return SqlAlchemyVolunteerScheduleRepository(db_session).snapshot(
+        service,
+        can_edit_schedule(service_date, today, user.role, "planned"),
+        can_edit_schedule(service_date, today, user.role, "actual"),
+    )
+
+
+@app.put("/api/services/{service_id}/volunteer-schedule/{kind}/{volunteer_id}")
+def save_volunteer_schedule_endpoint(
+    service_id: UUID,
+    kind: ScheduleKind,
+    volunteer_id: UUID,
+    body: VolunteerScheduleBody,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    user: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, str]:
+    with _pager_operation_lock:
+        try:
+            service = _volunteer_schedule_service(db_session, service_id)
+            _require_schedule_edit(service, user, kind)
+            SqlAlchemyVolunteerScheduleRepository(db_session).save(
+                service_id, volunteer_id, body.role, body.session_id, kind, user.id
+            )
+            db_session.commit()
+        except ScheduleNotFoundError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ScheduleConflictError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except IntegrityError as exc:
+            db_session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="Volunteer assignment conflicts with existing data",
+            ) from exc
+        except Exception:
+            db_session.rollback()
+            raise
+    return {"status": "saved"}
+
+
+@app.delete(
+    "/api/services/{service_id}/volunteer-schedule/{kind}/{volunteer_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_volunteer_schedule_endpoint(
+    service_id: UUID,
+    kind: ScheduleKind,
+    volunteer_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    user: Annotated[User, Depends(require_bearer_token)],
+) -> None:
+    with _pager_operation_lock:
+        try:
+            service = _volunteer_schedule_service(db_session, service_id)
+            _require_schedule_edit(service, user, kind)
+            SqlAlchemyVolunteerScheduleRepository(db_session).remove(
+                service_id, volunteer_id, kind
+            )
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            raise
 
 
 @app.get("/api/services")
@@ -1710,6 +1931,70 @@ def open_session_endpoint(
     }
 
 
+@app.get("/api/sessions/{session_id}/closure-history")
+def get_session_closure_history_endpoint(
+    session_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> SessionClosureHistory:
+    repository = SqlAlchemySessionClosureHistoryRepository(db_session)
+    with _pager_operation_lock:
+        context = repository.context(session_id)
+        if context is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return SessionClosureHistory(
+            session_id=session_id,
+            status=context.status,
+            can_reopen=context.can_reopen(date.today()),
+            events=repository.list_events(session_id),
+        )
+
+
+@app.post("/api/sessions/{session_id}/reopen")
+def reopen_session_endpoint(
+    session_id: UUID,
+    body: ReopenSessionBody,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    user: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, str]:
+    repository = SqlAlchemySessionClosureHistoryRepository(db_session)
+    with _pager_operation_lock:
+        try:
+            context = repository.context(session_id)
+            if context is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            if context.service_is_cancelled:
+                raise HTTPException(status_code=409, detail="Service is cancelled")
+            today = date.today()
+            if context.service_date != today:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only today's sessions can be reopened",
+                )
+            if not context.can_reopen(today):
+                raise HTTPException(
+                    status_code=409, detail="Invalid session status transition"
+                )
+            result = reopen_session(
+                session_id, SqlAlchemyManageSessionRepository(db_session)
+            )
+            repository.record(session_id, "reopened", user, reason=body.reason)
+            db_session.commit()
+        except ManageSessionNotFoundError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+        except InvalidSessionStatusTransitionError as exc:
+            db_session.rollback()
+            raise HTTPException(
+                status_code=409, detail="Invalid session status transition"
+            ) from exc
+        except Exception:
+            db_session.rollback()
+            raise
+
+    return {"session_id": str(result.session_id), "status": result.status}
+
+
 @app.post(
     "/api/sessions/{session_id}/close",
     status_code=status.HTTP_200_OK,
@@ -1727,6 +2012,9 @@ def close_session_endpoint(
         result = close_session(
             session_id=session_id,
             repository=repository,
+        )
+        SqlAlchemySessionClosureHistoryRepository(db_session).record(
+            session_id, "closed", _auth
         )
 
         db_session.commit()
@@ -1853,6 +2141,10 @@ def assign_volunteer_endpoint(
 
     try:
         _ensure_session_service_available(db_session, session_id)
+        session_model = db_session.get(SessionModel, session_id)
+        if session_model is not None:
+            service = _volunteer_schedule_service(db_session, session_model.service_id)
+            _require_schedule_edit(service, _auth, "planned")
         result = assign_volunteer(
             AssignVolunteerRequest(
                 session_id=session_id,
@@ -1921,23 +2213,28 @@ def remove_volunteer_assignment_endpoint(
 ) -> None:
     repository = SqlAlchemyRemoveVolunteerAssignmentRepository(db_session)
 
-    try:
-        remove_volunteer_assignment(
-            assignment_id=assignment_id,
-            repository=repository,
-        )
-        db_session.commit()
+    with _pager_operation_lock:
+        try:
+            assignment = repository.get_by_id(assignment_id)
+            if assignment is not None:
+                service = _volunteer_schedule_service(db_session, assignment.service_id)
+                _require_schedule_edit(service, _auth, "planned")
+            remove_volunteer_assignment(
+                assignment_id=assignment_id,
+                repository=repository,
+            )
+            db_session.commit()
 
-    except VolunteerAssignmentNotFoundError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Volunteer assignment not found",
-        ) from exc
+        except VolunteerAssignmentNotFoundError as exc:
+            db_session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Volunteer assignment not found",
+            ) from exc
 
-    except Exception:
-        db_session.rollback()
-        raise
+        except Exception:
+            db_session.rollback()
+            raise
 
 
 _pager_operation_lock = Lock()
@@ -2054,7 +2351,7 @@ def check_in_child_endpoint(
 
     try:
         _ensure_session_service_available(db_session, body.session_id)
-        result = check_in_child(
+        result = check_in_with_room_redirect(
             CheckInRequest(
                 child_id=body.child_id,
                 session_id=body.session_id,
@@ -2062,6 +2359,8 @@ def check_in_child_endpoint(
                 pager_id=body.pager_id,
             ),
             repository,
+            suggest_room_redirect=body.suggest_room_redirect,
+            redirect_session_id=body.redirect_session_id,
         )
 
         db_session.commit()
@@ -2136,6 +2435,33 @@ def check_in_child_endpoint(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=detail,
+        ) from exc
+
+    except RoomRedirectRequiredError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "room_redirect_required",
+                "age": exc.options.age,
+                "destinations": [
+                    {
+                        "session_id": str(item.session_id),
+                        "name": item.name,
+                        "min_age_years": item.min_age_years,
+                        "max_age_years": item.max_age_years,
+                        "status": item.status,
+                    }
+                    for item in exc.options.destinations
+                ],
+            },
+        ) from exc
+
+    except RoomRedirectConflictError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
         ) from exc
 
     except ChildAgeOutOfRangeError as exc:
@@ -2477,17 +2803,29 @@ def update_child_endpoint(
     _auth: Annotated[User, Depends(require_bearer_token)],
 ) -> dict[str, str]:
     repository = SqlAlchemyUpdateChildRepository(session)
-    updates = body.model_dump(exclude_unset=True)
+    updates = body.model_dump(exclude_unset=True, exclude={"photo"})
 
     try:
-        update_child(
-            UpdateChildRequest(
-                child_id=child_id,
-                **updates,
-            ),
-            repository,
-        )
+        photo = _prepare_child_photo(body.photo)
+        if updates:
+            update_child(
+                UpdateChildRequest(child_id=child_id, **updates),
+                repository,
+            )
+        elif session.get(ChildModel, child_id) is None:
+            raise UpdateChildNotFoundError()
+
+        if "photo" in body.model_fields_set:
+            photo_repository = SqlAlchemyChildPhotoRepository(session)
+            if photo is None:
+                photo_repository.remove(child_id)
+            else:
+                photo_repository.replace(child_id, photo, _auth.id)
         session.commit()
+
+    except InvalidChildPhotoError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     except UpdateChildNotFoundError as exc:
         session.rollback()

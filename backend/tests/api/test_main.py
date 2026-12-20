@@ -7047,7 +7047,7 @@ def create_volunteer_assignment_scenario(
             ServiceModel(
                 id=service_id,
                 name="Sunday Service",
-                starts_at=datetime(2026, 11, 8, 10, 0),
+                starts_at=datetime.combine(date.today(), time(10, 0)),
                 ends_at=None,
             ),
             RoomModel(

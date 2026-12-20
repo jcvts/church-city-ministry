@@ -26,6 +26,7 @@ def test_migrations_create_expected_schema(tmp_path: Path) -> None:
         "alembic_version",
         "attendances",
         "child_guardians",
+        "child_photos",
         "children",
         "families",
         "guardians",
@@ -35,9 +36,11 @@ def test_migrations_create_expected_schema(tmp_path: Path) -> None:
         "recurring_service_schedules",
         "rooms",
         "services",
+        "session_closure_events",
         "sessions",
         "users",
         "volunteer_assignments",
+        "volunteer_participations",
         "volunteers",
     }
 

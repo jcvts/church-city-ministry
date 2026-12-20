@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import RecurringServices from './RecurringServices'
 import AttendanceHistory from './AttendanceHistory'
+import VolunteerStatistics from './VolunteerStatistics'
 import {
   RoomManagement,
   UserManagement,
@@ -30,6 +31,7 @@ type AdminView =
   | 'pagers'
   | 'recurring'
   | 'history'
+  | 'volunteer-statistics'
 
 function responseError(response: Response, fallback: string): Error {
   if (response.status === 401) {
@@ -157,12 +159,12 @@ function PagerRequirement({ accessToken }: { accessToken: string }) {
                 setMessage(null)
               }}
             />
-            <span>Exigir pager no check-in</span>
+            <span>Exigir pager na entrada</span>
           </label>
           <p className="admin-muted">
             {required
-              ? 'A família precisa ter um pager para que o check-in seja concluído.'
-              : 'O check-in pode ser concluído sem pager.'}
+              ? 'A família precisa ter um pager para que a entrada seja registrada.'
+              : 'A entrada pode ser registrada sem pager.'}
           </p>
           <div className="admin-actions">
             <button
@@ -431,6 +433,15 @@ function PagerInventory({ accessToken }: { accessToken: string }) {
 export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
   const [view, setView] = useState<AdminView>('menu')
 
+  if (view === 'volunteer-statistics') {
+    return (
+      <VolunteerStatistics
+        accessToken={accessToken}
+        onBack={() => setView('menu')}
+      />
+    )
+  }
+
   if (view === 'history') {
     return (
       <AttendanceHistory
@@ -492,6 +503,14 @@ export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
             >
               <strong>Voluntários</strong>
               <span>Gerenciar a equipe do ministério.</span>
+            </button>
+            <button
+              className="service-card"
+              type="button"
+              onClick={() => setView('volunteer-statistics')}
+            >
+              <strong>Atuação dos voluntários</strong>
+              <span>Consultar estatísticas e atuações confirmadas.</span>
             </button>
             <button
               className="service-card"

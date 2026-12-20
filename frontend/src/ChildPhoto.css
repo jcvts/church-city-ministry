@@ -1,0 +1,56 @@
+.child-avatar {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #edf0f4;
+  color: #475569;
+  font-size: 0.85rem;
+  font-weight: 700;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.child-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.child-avatar-large {
+  width: 76px;
+  height: 76px;
+  flex-basis: 76px;
+  font-size: 1.15rem;
+}
+
+.child-photo-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.child-photo-fields {
+  display: grid;
+  gap: 0.6rem;
+  align-items: start;
+  margin-block: 0.5rem;
+}
+
+.child-photo-fields .secondary-button {
+  justify-self: start;
+}
+
+.child-photo-preview {
+  width: 112px;
+  height: 112px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.child-photo-consent {
+  align-items: flex-start;
+}

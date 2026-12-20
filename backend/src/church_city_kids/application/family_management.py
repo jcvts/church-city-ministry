@@ -263,6 +263,15 @@ def create_family(
     children: list[FamilyChildInput],
     guardians: list[FamilyGuardianInput],
 ) -> FamilyProfile:
+    profile, _ = create_family_with_child_ids(repository, children, guardians)
+    return profile
+
+
+def create_family_with_child_ids(
+    repository: FamilyManagementRepository,
+    children: list[FamilyChildInput],
+    guardians: list[FamilyGuardianInput],
+) -> tuple[FamilyProfile, list[UUID]]:
     if not children or not guardians:
         raise ValueError("At least one child and one guardian are required")
     for child in children:
@@ -289,8 +298,9 @@ def create_family(
         relationship=first_guardian.relationship,
         update_relationship=True,
     )
+    child_ids = [result.child_id]
     for child in children[1:]:
-        add_family_child(repository, result.family_id, child)
+        child_ids.append(add_family_child(repository, result.family_id, child).id)
     for guardian in guardians[1:]:
         add_family_guardian(repository, result.family_id, guardian)
-    return get_family_profile(repository, result.family_id)
+    return get_family_profile(repository, result.family_id), child_ids

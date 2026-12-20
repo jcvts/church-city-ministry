@@ -1,0 +1,71 @@
+.closure-history-panel {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.closure-history-details {
+  margin-top: 12px;
+}
+.closure-history-panel .closure-history-details {
+  margin-top: 0;
+}
+.closure-history-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+.closure-history-actions {
+  margin: 12px 0;
+}
+.closure-history-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  gap: 10px;
+}
+.closure-history-list li {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.closure-event-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.closure-event-heading time,
+.closure-history-muted,
+.closure-history-list li > span {
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
+}
+.closure-history-list p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.closure-reopen-button {
+  width: auto;
+}
+.closure-reopen-form {
+  margin: 16px 0;
+  display: grid;
+  gap: 12px;
+}
+.closure-reopen-form textarea {
+  padding: 12px;
+  min-height: 80px;
+  resize: vertical;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--color-text);
+}

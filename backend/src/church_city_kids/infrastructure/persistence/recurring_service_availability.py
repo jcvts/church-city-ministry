@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 
 # A session that has left "scheduled" (including a closed session) is evidence
 # that the service has taken place. Attendance and pager history are additional
-# safeguards for legacy data. Volunteer assignments are preparation, not a start.
+# safeguards for legacy data. Actual volunteer participation is operational
+# history; planned assignments by themselves remain preparation.
 CANCEL_UNUSED_OCCURRENCES_SQL = """
 UPDATE services
 SET is_cancelled = 1
@@ -25,6 +26,10 @@ WHERE recurring_schedule_id = :schedule_id
   AND NOT EXISTS (
       SELECT 1 FROM pager_assignments
       WHERE pager_assignments.service_id = services.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM volunteer_participations
+      WHERE volunteer_participations.service_id = services.id
   )
 """
 

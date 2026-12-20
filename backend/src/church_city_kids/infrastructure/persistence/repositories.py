@@ -618,6 +618,17 @@ class SqlAlchemyCheckInRepository(CheckInRepository):
     def __init__(self, session: DbSession) -> None:
         self._session = session
 
+    def get_sessions_for_service(self, service_id: UUID) -> list[DomainSession]:
+        return SqlAlchemyCreateSessionRepository(
+            self._session
+        ).get_sessions_for_service(service_id)
+
+    def get_room(self, room_id: UUID) -> Room | None:
+        return SqlAlchemyCreateSessionRepository(self._session).get_room(room_id)
+
+    def save_session(self, session: DomainSession) -> None:
+        SqlAlchemyManageSessionRepository(self._session).save_session(session)
+
     def get_child(self, child_id: UUID) -> Child | None:
         return ChildRepository(self._session).get(child_id)
 

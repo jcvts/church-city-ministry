@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react'
 import './App.css'
 import CheckIn from './CheckIn'
 import CreateService from './CreateService'
+import VolunteerSchedulePage from './VolunteerSchedulePage'
 import FamilyManagement from './FamilyManagement'
 import AdminPanel from './AdminPanel'
 import { OwnPasswordPage } from './AdminManagement'
@@ -26,6 +27,7 @@ function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [showOwnPassword, setShowOwnPassword] = useState(false)
   const [showCreateService, setShowCreateService] = useState(false)
+  const [scheduleTarget, setScheduleTarget] = useState<{ serviceId?: string } | null>(null)
   const [showFamilies, setShowFamilies] = useState(false)
   const [selectedSession, setSelectedSession] = useState<Session | null>(null)
 
@@ -106,13 +108,26 @@ if (accessToken) {
     )
   }
 
+  if (scheduleTarget) {
+    return (
+      <VolunteerSchedulePage
+        accessToken={accessToken}
+        initialServiceId={scheduleTarget.serviceId}
+        onBack={() => setScheduleTarget(null)}
+      />
+    )
+  }
+
   if (showCreateService && userRole) {
     return (
       <CreateService
         accessToken={accessToken}
         userRole={userRole}
         onBack={() => setShowCreateService(false)}
-        onCreated={() => setShowCreateService(false)}
+        onCreated={(serviceId) => {
+          setShowCreateService(false)
+          if (serviceId) setScheduleTarget({ serviceId })
+        }}
       />
     )
   }
@@ -135,6 +150,10 @@ if (accessToken) {
           userRole={userRole ?? 'volunteer'}
           session={selectedSession}
           onBack={() => setSelectedSession(null)}
+          onOpenSchedule={(status) => {
+            setSelectedSession({ ...selectedSession, status })
+            setScheduleTarget({ serviceId: selectedService.service_id })
+          }}
         />
       )
     }
@@ -145,6 +164,7 @@ if (accessToken) {
         service={selectedService}
         onBack={() => setSelectedService(null)}
         onSelectSession={setSelectedSession}
+        onOpenSchedule={() => setScheduleTarget({ serviceId: selectedService.service_id })}
       />
     )
   }
@@ -155,6 +175,7 @@ if (accessToken) {
       onSelectService={setSelectedService}
       onCreateService={() => setShowCreateService(true)}
       onOpenFamilies={() => setShowFamilies(true)}
+      onOpenSchedule={userRole === 'admin' ? () => setScheduleTarget({}) : undefined}
       onOwnPassword={() => setShowOwnPassword(true)}
       onOpenSettings={
         userRole === 'admin'
@@ -168,6 +189,7 @@ if (accessToken) {
         setShowSettings(false)
         setShowOwnPassword(false)
         setShowCreateService(false)
+        setScheduleTarget(null)
         setShowFamilies(false)
         setUsername('')
         setPassword('')

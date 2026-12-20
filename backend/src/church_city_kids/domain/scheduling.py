@@ -83,6 +83,12 @@ class Session:
 
         self.status = SessionStatus.OPEN
 
+    def reopen(self) -> None:
+        if self.status is not SessionStatus.CLOSED:
+            raise InvalidSessionStatusTransitionError()
+
+        self.status = SessionStatus.OPEN
+
     def close(self, active_attendances: int) -> None:
         if self.status is not SessionStatus.OPEN:
             raise InvalidSessionStatusTransitionError()
@@ -96,7 +102,7 @@ class Session:
 @dataclass
 class VolunteerAssignment:
     service_id: UUID
-    session_id: UUID
+    session_id: UUID | None
     volunteer_id: UUID
     id: UUID = field(default_factory=uuid4)
     role: str | None = None

@@ -15,6 +15,7 @@ import {
   type HistoryOptions,
 } from './historyApi'
 import AttendanceReport from './AttendanceReport'
+import ChildAvatar from './ChildAvatar'
 import './AttendanceHistory.css'
 
 type Props = {
@@ -172,7 +173,7 @@ function ExitDetails({ item }: { item: AttendanceHistoryItem }) {
   if (item.status === 'regularized') {
     return (
       <>
-        <span>Sem checkout registrado</span>
+        <span>Sem saída registrada</span>
         <span className="history-muted">
           Regularizada em {historyEventTime(item.regularized_at)}
         </span>
@@ -192,7 +193,7 @@ function ExitDetails({ item }: { item: AttendanceHistoryItem }) {
       </>
     )
   }
-  return <span className="history-muted">Sem checkout registrado</span>
+  return <span className="history-muted">Sem saída registrada</span>
 }
 
 function HistoryTable({
@@ -384,13 +385,21 @@ export default function AttendanceHistory(props: Props) {
         <div className="history-heading">
           <h1>Histórico de presenças</h1>
           {child && (
-            <p>
-              <strong>{child.full_name}</strong>
-              <span className="history-muted">
-                {' · '}Nascimento: {historyDate(child.birth_date)}
-                {!child.is_active && ' · Inativa'}
-              </span>
-            </p>
+            <div className="child-photo-identity">
+              <ChildAvatar
+                childId={child.id}
+                name={child.full_name}
+                accessToken={accessToken}
+                large
+              />
+              <p>
+                <strong>{child.full_name}</strong>
+                <span className="history-muted">
+                  {' · '}Nascimento: {historyDate(child.birth_date)}
+                  {!child.is_active && ' · Inativa'}
+                </span>
+              </p>
+            </div>
           )}
         </div>
 

@@ -15,6 +15,7 @@ type ServiceSelectionProps = {
   onLogout: () => void
   onOwnPassword: () => void
   onOpenSettings?: () => void
+  onOpenSchedule?: () => void
 }
 
 function getLocalDate(): string {
@@ -39,6 +40,7 @@ export default function ServiceSelection({
   onLogout,
   onOwnPassword,
   onOpenSettings,
+  onOpenSchedule,
 }: ServiceSelectionProps) {
   const [services, setServices] = useState<Service[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -49,15 +51,12 @@ export default function ServiceSelection({
 
     async function loadServices() {
       try {
-        const response = await fetch(
-          `/api/services?date=${getLocalDate()}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-            },
-            signal: controller.signal,
+        const response = await fetch(`/api/services?date=${getLocalDate()}`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
           },
-        )
+          signal: controller.signal,
+        })
 
         if (!response.ok) {
           throw new Error('Failed to load services')
@@ -94,6 +93,11 @@ export default function ServiceSelection({
           <button type="button" onClick={onOpenFamilies}>
             Famílias
           </button>
+          {onOpenSchedule && (
+            <button type="button" onClick={onOpenSchedule}>
+              Escalas
+            </button>
+          )}
           {onOpenSettings && (
             <button type="button" onClick={onOpenSettings}>
               Administração
@@ -109,27 +113,31 @@ export default function ServiceSelection({
       </header>
 
       <section className="services-content">
-      <div className="services-content-heading">
-        <div>
-          <h1>Selecione o culto</h1>
-          <p>Escolha o culto para iniciar a recepção das crianças.</p>
-        </div>
+        <div className="services-content-heading">
+          <div>
+            <h1>Cultos de hoje</h1>
+            <p>Escolha o culto para iniciar a recepção das crianças.</p>
+          </div>
 
-        <button
-          type="button"
-          className="login-button add-service-button"
-          onClick={onCreateService}
-        >
-          + Adicionar culto
-        </button>
-      </div>
+          <button
+            type="button"
+            className="login-button add-service-button"
+            onClick={onCreateService}
+          >
+            + Adicionar culto
+          </button>
+        </div>
 
         {isLoading && <p role="status">Carregando cultos...</p>}
 
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert" className="login-error">
+            {error}
+          </p>
+        )}
 
         {!isLoading && !error && services.length === 0 && (
-          <p>Nenhum culto cadastrado para hoje.</p>
+          <p className="service-empty">Nenhum culto cadastrado para hoje.</p>
         )}
 
         {!isLoading && !error && services.length > 0 && (
@@ -138,11 +146,15 @@ export default function ServiceSelection({
               <button
                 key={service.service_id}
                 type="button"
-                className="service-card"
+                className="service-card service-selection-card"
                 onClick={() => onSelectService(service)}
               >
                 <strong>{service.name}</strong>
-                <span>{formatTime(service.starts_at)}</span>
+                <span className="service-card-time">
+                  {formatTime(service.starts_at)}
+                  {service.ends_at ? ` – ${formatTime(service.ends_at)}` : ''}
+                </span>
+                <span className="service-card-action">Selecionar culto →</span>
               </button>
             ))}
           </div>

@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Time,
     UniqueConstraint,
@@ -52,6 +53,19 @@ class ChildModel(Base):
     full_name: Mapped[str] = mapped_column(String, nullable=False)
     birth_date: Mapped[date] = mapped_column(Date, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class ChildPhotoModel(Base):
+    __tablename__ = "child_photos"
+
+    child_id: Mapped[UUID] = mapped_column(
+        ForeignKey("children.id", ondelete="CASCADE"), primary_key=True
+    )
+    image_jpeg: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    consent_recorded_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    consent_recorded_by_user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id"), nullable=False
+    )
 
 
 class ChildGuardianModel(Base):
@@ -235,6 +249,31 @@ class SessionModel(Base):
     status: Mapped[str] = mapped_column(String, nullable=False)
 
 
+class SessionClosureEventModel(Base):
+    __tablename__ = "session_closure_events"
+    __table_args__ = (
+        CheckConstraint(
+            "(action = 'closed' AND reason IS NULL) OR "
+            "(action = 'reopened' AND reason IS NOT NULL "
+            "AND length(trim(reason)) BETWEEN 1 AND 500)",
+            name="ck_session_closure_events_action_reason",
+        ),
+        Index(
+            "ix_session_closure_events_session_time",
+            "session_id",
+            "occurred_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    session_id: Mapped[UUID] = mapped_column(ForeignKey("sessions.id"), nullable=False)
+    action: Mapped[str] = mapped_column(String(10), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    username: Mapped[str] = mapped_column(String(100), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
 class VolunteerAssignmentModel(Base):
     __tablename__ = "volunteer_assignments"
     __table_args__ = (
@@ -253,6 +292,10 @@ class VolunteerAssignmentModel(Base):
             ["sessions.id", "sessions.service_id"],
             name="fk_volunteer_assignments_session_service",
         ),
+        CheckConstraint(
+            "session_id IS NOT NULL OR (role IS NOT NULL AND role = 'reception')",
+            name="ck_volunteer_assignments_reception_session",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -262,8 +305,8 @@ class VolunteerAssignmentModel(Base):
         nullable=False,
     )
 
-    session_id: Mapped[UUID] = mapped_column(
-        nullable=False,
+    session_id: Mapped[UUID | None] = mapped_column(
+        nullable=True,
     )
 
     volunteer_id: Mapped[UUID] = mapped_column(
@@ -272,6 +315,39 @@ class VolunteerAssignmentModel(Base):
     )
 
     role: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class VolunteerParticipationModel(Base):
+    __tablename__ = "volunteer_participations"
+    __table_args__ = (
+        UniqueConstraint(
+            "service_id",
+            "volunteer_id",
+            name="uq_volunteer_participations_service_volunteer",
+        ),
+        ForeignKeyConstraint(
+            ["session_id", "service_id"],
+            ["sessions.id", "sessions.service_id"],
+            name="fk_volunteer_participations_session_service",
+        ),
+        CheckConstraint(
+            "(role = 'monitor' AND session_id IS NOT NULL) OR "
+            "(role = 'reception' AND session_id IS NULL)",
+            name="ck_volunteer_participations_role_session",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    service_id: Mapped[UUID] = mapped_column(ForeignKey("services.id"), nullable=False)
+    session_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    volunteer_id: Mapped[UUID] = mapped_column(
+        ForeignKey("volunteers.id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    confirmed_by_user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id"), nullable=False
+    )
 
 
 class AttendanceModel(Base):

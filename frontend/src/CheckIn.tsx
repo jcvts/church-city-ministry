@@ -2,10 +2,19 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react'
 import FamilyManagement from './FamilyManagement'
+import { displayBirthDate } from './displayFormat'
+import ChildAvatar from './ChildAvatar'
+import SessionClosureHistory from './SessionClosureHistory'
+import RoomRedirectDialog, {
+  isRoomRedirectOptions,
+  type RoomDestination,
+  type RoomRedirectOptions,
+} from './RoomRedirectDialog'
 import type { Service } from './ServiceSelection'
 import type { Session } from './SessionSelection'
 
@@ -93,6 +102,7 @@ type CheckInProps = {
   service: Service
   session: Session
   onBack: () => void
+  onOpenSchedule: (sessionStatus: string) => void
 }
 
 type FamilyNavigation = {
@@ -133,6 +143,7 @@ export default function CheckIn({
   service,
   session,
   onBack,
+  onOpenSchedule,
 }: CheckInProps) {
   const [search, setSearch] = useState('')
   const [children, setChildren] = useState<Child[]>([])
@@ -142,6 +153,13 @@ export default function CheckIn({
   const [familyNavigation, setFamilyNavigation] =
     useState<FamilyNavigation | null>(null)
   const [selectedChild, setSelectedChild] = useState<Child | null>(null)
+  const [roomRedirect, setRoomRedirect] = useState<
+    (RoomRedirectOptions & { updated: boolean }) | null
+  >(null)
+  const checkInInFlight = useRef(false)
+  const feedbackRef = useRef<HTMLParagraphElement>(null)
+  const entryPanelRef = useRef<HTMLDivElement>(null)
+  const checkoutPanelRef = useRef<HTMLDivElement>(null)
   const [pagerOptions, setPagerOptions] = useState<PagerOptions | null>(null)
   const [selectedPagerId, setSelectedPagerId] = useState('')
   const [pendingReport, setPendingReport] = useState<PendingReport | null>(null)
@@ -160,6 +178,7 @@ export default function CheckIn({
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [sessionStatus, setSessionStatus] = useState(session.status)
+
   const [checkoutAttendance, setCheckoutAttendance] =
     useState<Attendance | null>(null)
   const [pickupGuardians, setPickupGuardians] = useState<Guardian[]>([])
@@ -168,6 +187,29 @@ export default function CheckIn({
   const [isCheckingOut, setIsCheckingOut] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
   const [guardianLoadFailed, setGuardianLoadFailed] = useState(false)
+
+  const entryPanelChildId = selectedChild?.id
+  const checkoutPanelAttendanceId = checkoutAttendance?.attendance_id
+
+  useEffect(() => {
+    if (entryPanelChildId) {
+      entryPanelRef.current?.focus({ preventScroll: true })
+      entryPanelRef.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [entryPanelChildId])
+
+  useEffect(() => {
+    if (checkoutPanelAttendanceId) {
+      checkoutPanelRef.current?.focus({ preventScroll: true })
+      checkoutPanelRef.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [checkoutPanelAttendanceId])
+
+  useEffect(() => {
+    if (!roomRedirect && (error || notice)) {
+      feedbackRef.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [error, notice, roomRedirect])
 
   const headers = useMemo(
     () => ({
@@ -323,6 +365,7 @@ export default function CheckIn({
   }
 
   async function startCheckIn(child: Child) {
+    setRoomRedirect(null)
     setSelectedChild(child)
     setIsLoading(true)
     setError(null)
@@ -335,17 +378,36 @@ export default function CheckIn({
   }
 
   function cancelCheckIn() {
+    setRoomRedirect(null)
     setSelectedChild(null)
     setPagerOptions(null)
     setSelectedPagerId('')
     setError(null)
   }
 
-  async function performCheckIn(event: FormEvent<HTMLFormElement>) {
+  function performCheckIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selectedChild || !pagerOptions || !canSubmitCheckIn) return
+    if (!roomRedirect) void submitCheckIn()
+  }
+
+  async function submitCheckIn(destination?: RoomDestination) {
+    if (
+      !selectedChild ||
+      !pagerOptions ||
+      !canSubmitCheckIn ||
+      checkInInFlight.current
+    )
+      return
+    if (
+      destination &&
+      !roomRedirect?.destinations.some(
+        (item) => item.session_id === destination.session_id,
+      )
+    )
+      return
 
     const child = selectedChild
+    checkInInFlight.current = true
     setIsLoading(true)
     setError(null)
     setNotice(null)
@@ -362,11 +424,18 @@ export default function CheckIn({
           session_id: session.session_id,
           occurred_at: new Date().toISOString(),
           pager_id: familyPager?.id || selectedPagerId || null,
+          suggest_room_redirect: true,
+          redirect_session_id: destination?.session_id ?? null,
         }),
       })
 
       if (!response.ok) {
         const detail = await readErrorDetail(response)
+        if (response.status === 422 && isRoomRedirectOptions(detail)) {
+          setRoomRedirect({ ...detail, updated: destination !== undefined })
+          return
+        }
+        setRoomRedirect(null)
         if (response.status === 409 && isPendingAttendanceConflict(detail)) {
           await loadPending()
           setError(
@@ -383,6 +452,8 @@ export default function CheckIn({
           'Family is inactive': 'A família está inativa.',
           'Child age is out of range':
             'A idade da criança não corresponde a esta sala.',
+          'Room redirect is no longer applicable':
+            'A faixa etária da sala mudou. Confira os dados e tente novamente.',
           'Pager is required': 'A seleção de um pager é obrigatória.',
           'Pager not found': 'O pager selecionado não foi encontrado.',
           'Pager is inactive': 'Este pager está inativo.',
@@ -412,17 +483,22 @@ export default function CheckIn({
           message ??
             (response.status === 401
               ? 'Sua sessão expirou. Entre novamente no sistema.'
-              : 'Não foi possível realizar o check-in.'),
+              : 'Não foi possível registrar a entrada.'),
         )
       }
 
       // The POST succeeded. Do not treat a refresh failure as a failed check-in.
+      setRoomRedirect(null)
       setSelectedChild(null)
       setPagerOptions(null)
       setSelectedPagerId('')
       setSearch('')
       setChildren([])
-      setNotice(`${child.full_name} entrou na sala com sucesso!`)
+      setNotice(
+        destination
+          ? `${child.full_name}: entrada registrada em ${destination.name}. Encaminhe a criança para essa sala.`
+          : `${child.full_name} entrou na sala com sucesso!`,
+      )
 
       try {
         await loadAttendances()
@@ -432,8 +508,12 @@ export default function CheckIn({
         )
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro no check-in.')
+      setRoomRedirect(null)
+      setError(
+        err instanceof Error ? err.message : 'Erro ao registrar a entrada.',
+      )
     } finally {
+      checkInInFlight.current = false
       setIsLoading(false)
     }
   }
@@ -755,6 +835,54 @@ export default function CheckIn({
     }
   }
 
+  async function reopenSession(reason: string): Promise<boolean> {
+    if (operationBusy || sessionStatus !== 'closed' || !reason.trim())
+      return false
+
+    setIsOpening(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await fetch(
+        `/api/sessions/${session.session_id}/reopen`,
+        {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: reason.trim() }),
+        },
+      )
+      if (!response.ok) {
+        const detail = await readErrorDetail(response)
+        const message =
+          response.status === 401
+            ? 'Sua sessão de acesso expirou. Entre novamente.'
+            : detail === "Only today's sessions can be reopened"
+              ? 'Somente sessões do dia podem ser reabertas.'
+              : detail === 'Service is cancelled'
+                ? 'Este culto foi cancelado.'
+                : detail === 'Invalid session status transition'
+                  ? 'A sessão mudou de estado. Volte à lista de salas e entre novamente.'
+                  : response.status === 422
+                    ? 'Informe um motivo válido para a reabertura.'
+                    : 'Não foi possível reabrir a sessão.'
+        throw new Error(message)
+      }
+
+      setSessionStatus('open')
+      setNotice('Sessão reaberta. As entradas estão liberadas.')
+      await Promise.all([
+        loadPending(),
+        loadAttendances().catch(() => undefined),
+      ])
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao reabrir a sessão.')
+      return false
+    } finally {
+      setIsOpening(false)
+    }
+  }
+
   async function openSession() {
     setIsOpening(true)
     setError(null)
@@ -770,7 +898,7 @@ export default function CheckIn({
       }
 
       setSessionStatus('open')
-      setNotice('Recepção aberta! Os check-ins estão liberados.')
+      setNotice('Sessão aberta! As entradas estão liberadas.')
       await loadPending()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao abrir a sessão.')
@@ -896,6 +1024,17 @@ export default function CheckIn({
           >
             Famílias
           </button>
+          <button
+            type="button"
+            disabled={
+              operationBusy ||
+              selectedChild !== null ||
+              checkoutAttendance !== null
+            }
+            onClick={() => onOpenSchedule(sessionStatus)}
+          >
+            Escala
+          </button>
           <button type="button" onClick={onBack} disabled={operationBusy}>
             Voltar às sessões
           </button>
@@ -903,7 +1042,7 @@ export default function CheckIn({
       </header>
 
       <section className="services-content checkin-content">
-        <div className="sessions-heading">
+        <div className="sessions-heading reception-session-heading">
           <p className="sessions-eyebrow">RECEPÇÃO KIDS</p>
           <h1>{session.name}</h1>
           <p>
@@ -912,10 +1051,12 @@ export default function CheckIn({
           </p>
           <p className={`session-status status-${sessionStatus}`}>
             {sessionStatus === 'open'
-              ? 'Recepção aberta'
+              ? 'Sessão aberta'
               : sessionStatus === 'closed'
                 ? 'Sessão encerrada'
-                : 'Sessão agendada'}
+                : sessionStatus === 'cancelled'
+                  ? 'Sessão cancelada'
+                  : 'Sessão agendada'}
           </p>
         </div>
 
@@ -929,27 +1070,46 @@ export default function CheckIn({
               onClick={openSession}
               disabled={operationBusy || isLoadingPending}
             >
-              {isOpening ? 'Abrindo...' : 'Abrir recepção'}
+              {isOpening ? 'Abrindo...' : 'Abrir sessão'}
             </button>
           </div>
         )}
 
-        {sessionStatus === 'closed' && (
-          <div className="checkin-panel">
-            <h2>Sessão encerrada</h2>
-            <p>Não é possível registrar novas entradas.</p>
-          </div>
-        )}
+        <SessionClosureHistory
+          key={`${session.session_id}-${sessionStatus}`}
+          accessToken={accessToken}
+          sessionId={session.session_id}
+          sessionStatus={sessionStatus}
+          busy={operationBusy}
+          onReopen={reopenSession}
+        />
 
         {error && (
-          <p role="alert" className="login-error">
+          <p ref={feedbackRef} role="alert" className="checkin-feedback-error">
             {error}
           </p>
         )}
         {notice && (
-          <p role="status" className="checkin-notice">
+          <p
+            ref={error ? undefined : feedbackRef}
+            role="status"
+            className="checkin-notice"
+          >
             {notice}
           </p>
+        )}
+        {roomRedirect && selectedChild && (
+          <RoomRedirectDialog
+            childName={selectedChild.full_name}
+            sourceName={session.name}
+            sourceAgeRange={`${session.min_age_years}–${session.max_age_years} anos`}
+            options={roomRedirect}
+            isBusy={isLoading}
+            optionsChanged={roomRedirect.updated}
+            canConfirm={canSubmitCheckIn}
+            onConfirm={(destination) => void submitCheckIn(destination)}
+            onCancel={cancelCheckIn}
+          />
         )}
 
         {(isLoadingPending ||
@@ -1163,13 +1323,22 @@ export default function CheckIn({
 
         {checkoutAttendance && (
           <div
-            className="checkin-panel"
-            role="dialog"
-            aria-modal="true"
+            className="checkin-panel reception-checkout-panel"
+            role="region"
             aria-labelledby="checkout-title"
+            ref={checkoutPanelRef}
+            tabIndex={-1}
           >
             <h2 id="checkout-title">Registrar saída</h2>
-            <p>Quem está retirando {checkoutAttendance.child_name}?</p>
+            <p className="child-photo-identity">
+              <ChildAvatar
+                childId={checkoutAttendance.child_id}
+                name={checkoutAttendance.child_name}
+                accessToken={accessToken}
+                large
+              />
+              Quem está retirando {checkoutAttendance.child_name}?
+            </p>
 
             {isLoadingGuardians && (
               <p role="status">Carregando responsáveis autorizados...</p>
@@ -1269,10 +1438,10 @@ export default function CheckIn({
         )}
 
         {sessionStatus === 'open' && (
-          <>
-            <div className="checkin-panel">
+          <div className="reception-workspace">
+            <div className="checkin-panel reception-entry-panel">
               <h2>Registrar entrada</h2>
-              <p>Pesquise pelo nome da criança para iniciar o check-in.</p>
+              <p>Pesquise pelo nome da criança para registrar a entrada.</p>
 
               <form className="checkin-search" onSubmit={searchChildren}>
                 <div className="form-field">
@@ -1302,12 +1471,21 @@ export default function CheckIn({
                   {children.map((child) => (
                     <div className="checkin-child" key={child.id}>
                       <div>
-                        <strong>{child.full_name}</strong>
+                        <div className="child-photo-identity">
+                          <ChildAvatar
+                            childId={child.id}
+                            name={child.full_name}
+                            accessToken={accessToken}
+                          />
+                          <strong>{child.full_name}</strong>
+                        </div>
                         <span>
                           Nascimento:{' '}
-                          {new Date(
-                            `${child.birth_date}T12:00:00`,
-                          ).toLocaleDateString('pt-BR')}
+                          {displayBirthDate(
+                            child.birth_date,
+                            service.starts_at.slice(0, 10),
+                            'Idade no culto',
+                          )}
                         </span>
                         {alreadyPresent.has(child.id) && (
                           <span className="checkin-present">
@@ -1344,7 +1522,7 @@ export default function CheckIn({
                           }
                           onClick={() => void startCheckIn(child)}
                         >
-                          Check-in
+                          Registrar entrada
                         </button>
                       </div>
                     </div>
@@ -1354,10 +1532,18 @@ export default function CheckIn({
 
               {selectedChild && (
                 <div
-                  className="checkin-panel"
+                  className="checkin-panel reception-confirm-panel"
                   aria-labelledby="entry-confirm-title"
+                  ref={entryPanelRef}
+                  tabIndex={-1}
                 >
-                  <h3 id="entry-confirm-title">
+                  <h3 id="entry-confirm-title" className="child-photo-identity">
+                    <ChildAvatar
+                      childId={selectedChild.id}
+                      name={selectedChild.full_name}
+                      accessToken={accessToken}
+                      large
+                    />
                     Confirmar entrada — {selectedChild.full_name}
                   </h3>
                   {pendingLoadError && (
@@ -1487,7 +1673,7 @@ export default function CheckIn({
                       <button
                         type="submit"
                         className="login-button"
-                        disabled={!canSubmitCheckIn}
+                        disabled={!canSubmitCheckIn || roomRedirect !== null}
                       >
                         Confirmar entrada
                       </button>
@@ -1534,21 +1720,25 @@ export default function CheckIn({
               </div>
             </div>
 
-            <div className="checkin-panel">
-              <h2>Crianças presentes</h2>
+            <div className="checkin-panel reception-attendance-panel">
+              <div className="reception-panel-heading">
+                <h2>Crianças presentes</h2>
+                {!isLoadingAttendances && (
+                  <span
+                    className={`reception-count${attendanceLoadFailed ? ' reception-count-stale' : ''}`}
+                  >
+                    <strong>{roomAttendances.length}</strong> na última consulta
+                  </span>
+                )}
+              </div>
               {attendanceLoadFailed && (
                 <p role="alert" className="login-error">
                   Não foi possível atualizar as presenças. A lista pode estar
                   desatualizada.
                 </p>
               )}
-              {isLoadingAttendances ? (
+              {isLoadingAttendances && (
                 <p role="status">Carregando presenças...</p>
-              ) : (
-                <p>
-                  {roomAttendances.length} criança(s) nesta sala na última
-                  consulta.
-                </p>
               )}
 
               {roomAttendances.length === 0 ? (
@@ -1560,14 +1750,21 @@ export default function CheckIn({
                 <div className="checkin-attendance-list">
                   {roomAttendances.map((item) => (
                     <div key={item.attendance_id}>
-                      <strong>{item.child_name}</strong>
+                      <div className="child-photo-identity">
+                        <ChildAvatar
+                          childId={item.child_id}
+                          name={item.child_name}
+                          accessToken={accessToken}
+                        />
+                        <strong>{item.child_name}</strong>
+                      </div>
                       <span>
                         Entrada: {formatEventTime(item.checked_in_at)}
                       </span>
                       <span>Pager: {item.pager_code ?? 'Sem pager'}</span>
                       <button
                         type="button"
-                        className="secondary-button"
+                        className="secondary-button reception-checkout-button"
                         onClick={() => void startCheckOut(item)}
                         disabled={
                           operationBusy ||
@@ -1592,7 +1789,7 @@ export default function CheckIn({
                 </button>
                 <button
                   type="button"
-                  className="secondary-button"
+                  className="secondary-button reception-close-button"
                   disabled={
                     operationBusy ||
                     attendanceLoadFailed ||
@@ -1611,7 +1808,7 @@ export default function CheckIn({
                 <p>Registre todas as saídas antes de encerrar esta sessão.</p>
               )}
             </div>
-          </>
+          </div>
         )}
       </section>
     </main>

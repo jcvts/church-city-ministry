@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import AttendanceHistory from './AttendanceHistory'
+import { displayAge, displayBirthDate, displayPhone } from './displayFormat'
+import ChildAvatar from './ChildAvatar'
+import ChildPhotoFields from './ChildPhotoFields'
+import { photoPayload, type PhotoDraft } from './childPhoto'
 
 export type ReceptionChild = {
   id: string
@@ -27,7 +31,11 @@ type FamilyProfile = {
   guardians: FamilyGuardian[]
 }
 
-type ChildDraft = { full_name: string; birth_date: string }
+type ChildDraft = {
+  full_name: string
+  birth_date: string
+  photo?: PhotoDraft | null
+}
 type GuardianDraft = {
   full_name: string
   phone: string
@@ -76,10 +84,6 @@ function localDate(): string {
   ].join('-')
 }
 
-function displayDate(value: string): string {
-  return value.split('-').reverse().join('/')
-}
-
 function guardianDraft(guardian: FamilyGuardian): GuardianDraft {
   return {
     full_name: guardian.full_name,
@@ -89,14 +93,20 @@ function guardianDraft(guardian: FamilyGuardian): GuardianDraft {
   }
 }
 
-function childPayload(draft: ChildDraft): ChildDraft {
+async function childPayload(draft: ChildDraft) {
   if (!draft.full_name.trim() || !draft.birth_date) {
     throw new Error('Informe o nome e a data de nascimento da criança.')
   }
   if (draft.birth_date > localDate()) {
     throw new Error('A data de nascimento não pode estar no futuro.')
   }
-  return { full_name: draft.full_name.trim(), birth_date: draft.birth_date }
+  return {
+    full_name: draft.full_name.trim(),
+    birth_date: draft.birth_date,
+    ...(draft.photo !== undefined
+      ? { photo: await photoPayload(draft.photo) }
+      : {}),
+  }
 }
 
 function guardianPayload(draft: GuardianDraft) {
@@ -146,6 +156,17 @@ async function request<T>(
         'A data de nascimento não pode estar no futuro.',
       'Child name cannot be blank': 'Informe o nome da criança.',
       'Guardian name cannot be blank': 'Informe o nome do responsável.',
+      'Guardian authorization is required for the photo':
+        'Confirme a autorização do responsável para a fotografia.',
+      'Photo exceeds the 5 MB limit': 'A fotografia excede o limite de 5 MB.',
+      'Photo is empty or exceeds the 5 MB limit':
+        'Selecione uma fotografia válida de até 5 MB.',
+      'Photo dimensions exceed the limit':
+        'A resolução da fotografia é muito alta.',
+      'Invalid photo encoding': 'Não foi possível ler a fotografia.',
+      'Invalid photo; use JPEG, PNG or WebP':
+        'Imagem inválida. Use JPEG, PNG ou WebP.',
+      'Animated images are not accepted': 'Selecione uma fotografia estática.',
     }
     const statusMessages: Record<number, string> = {
       401: 'Sua sessão expirou. Entre novamente no sistema.',
@@ -167,10 +188,17 @@ async function request<T>(
 function ChildFields({
   draft,
   onChange,
+  accessToken,
+  childId,
 }: {
   draft: ChildDraft
   onChange: (draft: ChildDraft) => void
+  accessToken: string
+  childId?: string
 }) {
+  const [today] = useState(localDate)
+  const age = displayAge(draft.birth_date, today)
+
   return (
     <div className="family-fields">
       <label className="form-field">
@@ -189,7 +217,15 @@ function ChildFields({
           value={draft.birth_date}
           onChange={(e) => onChange({ ...draft, birth_date: e.target.value })}
         />
+        {age && <small className="form-hint">Idade atual: {age}</small>}
       </label>
+      <ChildPhotoFields
+        draft={draft.photo}
+        childId={childId}
+        name={draft.full_name}
+        accessToken={accessToken}
+        onChange={(photo) => onChange({ ...draft, photo })}
+      />
     </div>
   )
 }
@@ -219,7 +255,7 @@ function GuardianFields({
           type="tel"
           inputMode="tel"
           autoComplete="tel"
-          placeholder="+55 82 99999-9999"
+          placeholder="(82) 99999-9999"
           value={draft.phone}
           onChange={(e) => onChange({ ...draft, phone: e.target.value })}
         />
@@ -281,6 +317,7 @@ export default function FamilyManagement({
   const [view, setView] = useState<'search' | 'create' | 'detail'>(
     initialFamilyId ? 'detail' : initialView,
   )
+  const [today] = useState(localDate)
   const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<FamilyProfile[] | null>(null)
   const [family, setFamily] = useState<FamilyProfile | null>(null)
@@ -423,7 +460,7 @@ export default function FamilyManagement({
         '/api/families',
         'POST',
         {
-          children: children.map(childPayload),
+          children: await Promise.all(children.map(childPayload)),
           guardians: guardians.map(guardianPayload),
         },
       )
@@ -481,7 +518,7 @@ export default function FamilyManagement({
             accessToken,
             `/api/families/${id}/children`,
             'POST',
-            childPayload(editor.draft),
+            await childPayload(editor.draft),
           )
           setEditor(null)
           if (onSelectChild) {
@@ -495,7 +532,7 @@ export default function FamilyManagement({
             accessToken,
             `/api/children/${editor.id}`,
             'PATCH',
-            childPayload(editor.draft),
+            await childPayload(editor.draft),
           )
           break
         case 'add-guardian':
@@ -697,7 +734,7 @@ export default function FamilyManagement({
                       </span>
                       <span>
                         {item.guardians
-                          .map((guardian) => guardian.phone)
+                          .map((guardian) => displayPhone(guardian.phone))
                           .filter(Boolean)
                           .join(' · ') || 'Sem telefone informado'}
                       </span>
@@ -746,6 +783,7 @@ export default function FamilyManagement({
                     )}
                   </div>
                   <ChildFields
+                    accessToken={accessToken}
                     draft={child}
                     onChange={(draft) =>
                       setChildren((current) =>
@@ -904,8 +942,22 @@ export default function FamilyManagement({
                 {family.children.map((child) => (
                   <article className="family-row" key={child.id}>
                     <div className="family-row-info">
-                      <strong>{child.full_name}</strong>
-                      <span>Nascimento: {displayDate(child.birth_date)}</span>
+                      <div className="child-photo-identity">
+                        <ChildAvatar
+                          childId={child.id}
+                          name={child.full_name}
+                          accessToken={accessToken}
+                        />
+                        <strong>{child.full_name}</strong>
+                      </div>
+                      <span>
+                        Nascimento:{' '}
+                        {displayBirthDate(
+                          child.birth_date,
+                          today,
+                          'Idade atual',
+                        )}
+                      </span>
                       {!child.is_active && (
                         <span className="family-inactive">Criança inativa</span>
                       )}
@@ -949,7 +1001,7 @@ export default function FamilyManagement({
                           disabled={busy || editor !== null}
                           onClick={() => onSelectChild(child)}
                         >
-                          Fazer check-in
+                          Registrar entrada
                         </button>
                       )}
                     </div>
@@ -984,7 +1036,7 @@ export default function FamilyManagement({
                     <div className="family-row-info">
                       <strong>{guardian.full_name}</strong>
                       <span>
-                        {guardian.phone || 'Sem telefone'}
+                        {displayPhone(guardian.phone) || 'Sem telefone'}
                         {guardian.relationship
                           ? ` · ${guardian.relationship}`
                           : ''}
@@ -1080,6 +1132,10 @@ export default function FamilyManagement({
                           </p>
                         )}
                         <ChildFields
+                          accessToken={accessToken}
+                          childId={
+                            editor.kind === 'edit-child' ? editor.id : undefined
+                          }
                           draft={editor.draft}
                           onChange={(draft) => setEditor({ ...editor, draft })}
                         />
@@ -1168,7 +1224,7 @@ export default function FamilyManagement({
                         {busy
                           ? 'Salvando...'
                           : editor.kind === 'add-child' && onSelectChild
-                            ? 'Salvar e ir para check-in'
+                            ? 'Salvar e registrar entrada'
                             : 'Salvar'}
                       </button>
                     </div>

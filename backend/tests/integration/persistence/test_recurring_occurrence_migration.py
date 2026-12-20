@@ -98,13 +98,22 @@ def test_cancellation_migration_preserves_started_occurrences() -> None:
             with pytest.raises(RuntimeError, match="erase recurring occurrence"):
                 migration.downgrade()
 
-        # Exercise the actual update policy against the migrated SQLite records.
+        # The current runtime policy also sees confirmed volunteer work.
+        connection.exec_driver_sql(
+            "CREATE TABLE volunteer_participations "
+            "(id TEXT PRIMARY KEY, service_id TEXT)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO volunteer_participations VALUES ('v1', 'no_sessions')"
+        )
+
+        # Exercise the current update policy against the migrated SQLite records.
         with Session(bind=connection) as session:
             update_occurrence_availability(session, 1, True, today)
             assert cancelled() == set()
             update_occurrence_availability(session, 1, False, today)
-            assert cancelled() == {"scheduled", "no_sessions"}
+            assert cancelled() == {"scheduled"}
             update_occurrence_availability(session, 1, True, today + timedelta(days=1))
-            assert cancelled() == {"scheduled", "no_sessions"}
+            assert cancelled() == {"scheduled"}
             session.commit()
     engine.dispose()

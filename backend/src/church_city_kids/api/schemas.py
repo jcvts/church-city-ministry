@@ -5,12 +5,18 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StrictBool, model_validator
 
 
+class ChildPhotoBody(BaseModel):
+    image_base64: str
+    consent_confirmed: StrictBool
+
+
 class RegisterChildBody(BaseModel):
     child_name: str
     birth_date: date
     guardian_name: str
     guardian_phone: str | None = None
     relationship: str | None = None
+    photo: ChildPhotoBody | None = None
 
 
 class RegisterChildResponse(BaseModel):
@@ -182,6 +188,8 @@ class CheckInBody(BaseModel):
     session_id: UUID
     occurred_at: datetime
     pager_id: UUID | None = None
+    suggest_room_redirect: StrictBool = False
+    redirect_session_id: UUID | None = None
 
 
 class CheckInResponse(BaseModel):
@@ -259,6 +267,7 @@ class UpdateChildGuardianBody(BaseModel):
 class UpdateChildBody(BaseModel):
     full_name: str | None = None
     birth_date: date | None = None
+    photo: ChildPhotoBody | None = None
 
     @model_validator(mode="after")
     def validate_patch(self) -> "UpdateChildBody":
@@ -326,7 +335,7 @@ class AssignVolunteerResponse(BaseModel):
 class ListVolunteerAssignmentResponse(BaseModel):
     assignment_id: UUID
     service_id: UUID
-    session_id: UUID
+    session_id: UUID | None
     volunteer_id: UUID
     volunteer_name: str
     role: str | None
@@ -425,6 +434,7 @@ class ConfirmPagerReturnBody(BaseModel):
 class FamilyChildBody(BaseModel):
     full_name: str
     birth_date: date
+    photo: ChildPhotoBody | None = None
 
 
 class FamilyGuardianBody(BaseModel):

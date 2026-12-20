@@ -7,7 +7,7 @@ type Props = {
   accessToken: string
   userRole: 'admin' | 'volunteer'
   onBack: () => void
-  onCreated: () => void
+  onCreated: (serviceId?: string) => void
 }
 
 function getLocalDate(): string {
@@ -110,7 +110,12 @@ export default function CreateService({
         return
       }
 
-      onCreated()
+      if (isRecurring) {
+        onCreated()
+      } else {
+        const created: { service_id: string } = await response.json()
+        onCreated(created.service_id)
+      }
     } catch {
       setError('Não foi possível conectar ao servidor.')
     } finally {

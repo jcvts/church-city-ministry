@@ -62,6 +62,7 @@ from church_city_kids.api.schemas import (
     RegisterChildBody,
     RegisterChildResponse,
     RegularizeAttendancesBody,
+    ResetUserPasswordBody,
     RoomResponse,
     UpdateChildBody,
     UpdateChildGuardianBody,
@@ -71,9 +72,11 @@ from church_city_kids.api.schemas import (
     UpdatePagerStatusBody,
     UpdateRecurringServiceScheduleBody,
     UpdateRoomBody,
+    UpdateUserProfileBody,
     UpdateUserStatusBody,
     UpdateUserStatusResponse,
     UpdateVolunteerBody,
+    UpdateVolunteerStatusBody,
 )
 from church_city_kids.application.add_child_guardian import (
     AddChildGuardianRequest,
@@ -277,6 +280,15 @@ from church_city_kids.application.update_volunteer import (
 from church_city_kids.application.update_volunteer import (
     VolunteerNotFoundError as UpdateVolunteerNotFoundError,
 )
+from church_city_kids.application.update_volunteer_status import (
+    update_volunteer_status,
+)
+from church_city_kids.application.user_management import (
+    UserManagementConflictError,
+    authorize_user_status_change,
+    reset_user_password,
+    update_user_profile,
+)
 from church_city_kids.domain.errors import (
     AttendanceAlreadyCheckedOutError,
     CheckOutBeforeCheckInError,
@@ -309,6 +321,10 @@ from church_city_kids.infrastructure.persistence.database_config import (
 from church_city_kids.infrastructure.persistence.models import (
     RecurringServiceScheduleModel,
     ServiceModel,
+    SessionModel,
+)
+from church_city_kids.infrastructure.persistence.recurring_service_availability import (
+    update_occurrence_availability,
 )
 from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyAddChildGuardianRepository,
@@ -352,6 +368,7 @@ from church_city_kids.infrastructure.security.jwt_tokens import JwtTokenService
 from church_city_kids.infrastructure.security.passwords import PasswordHasher
 
 _recurring_service_generation_lock = Lock()
+_user_management_lock = Lock()
 
 
 def generate_services_for_date(
@@ -1030,6 +1047,21 @@ def remove_child_guardian_endpoint(
         raise
 
 
+def _ensure_service_available(session: Session, service_id: UUID) -> None:
+    service = session.get(ServiceModel, service_id)
+    if service is not None and service.is_cancelled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Service is cancelled",
+        )
+
+
+def _ensure_session_service_available(session: Session, session_id: UUID) -> None:
+    session_model = session.get(SessionModel, session_id)
+    if session_model is not None:
+        _ensure_service_available(session, session_model.service_id)
+
+
 @app.get("/api/services")
 def list_services_endpoint(
     session: Annotated[Session, Depends(get_db_session)],
@@ -1054,7 +1086,7 @@ def list_services_endpoint(
                 session.rollback()
                 raise
 
-    statement = select(ServiceModel)
+    statement = select(ServiceModel).where(ServiceModel.is_cancelled.is_(False))
 
     if date_filter is not None:
         start = datetime.combine(date_filter, time.min)
@@ -1130,6 +1162,7 @@ def get_service_attendances(
     _auth: Annotated[User, Depends(require_bearer_token)],
 ) -> list[dict[str, str | None]]:
 
+    _ensure_service_available(session, service_id)
     service = session.get(ServiceModel, service_id)
 
     if service is None:
@@ -1175,6 +1208,7 @@ def list_service_volunteers_endpoint(
     db_session: Session = Depends(get_db_session),
     _auth: User = Depends(require_bearer_token),
 ) -> list[ListVolunteerAssignmentResponse]:
+    _ensure_service_available(db_session, service_id)
     repository = SqlAlchemyListVolunteerAssignmentsRepository(db_session)
 
     try:
@@ -1305,6 +1339,7 @@ def list_service_pagers_endpoint(
     db_session: Session = Depends(get_db_session),
     _auth: User = Depends(require_bearer_token),
 ) -> list[ListPagerResponse]:
+    _ensure_service_available(db_session, service_id)
     repository = SqlAlchemyListPagersRepository(db_session)
 
     try:
@@ -1472,6 +1507,7 @@ def list_sessions_endpoint(
     db_session: Annotated[Session, Depends(get_db_session)],
     _auth: Annotated[User, Depends(require_bearer_token)],
 ) -> list[dict[str, str | int]]:
+    _ensure_service_available(db_session, service_id)
     repository = SqlAlchemyCreateSessionRepository(db_session)
 
     if repository.get_service(service_id) is None:
@@ -1507,7 +1543,10 @@ def open_session_endpoint(
 ) -> dict[str, str]:
     repository = SqlAlchemyManageSessionRepository(db_session)
 
+    _pager_operation_lock.acquire()
+
     try:
+        _ensure_session_service_available(db_session, session_id)
         result = open_session(
             session_id=session_id,
             repository=repository,
@@ -1532,6 +1571,9 @@ def open_session_endpoint(
     except Exception:
         db_session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return {
         "session_id": str(result.session_id),
@@ -1606,7 +1648,10 @@ def create_session_endpoint(
 ) -> CreateSessionResponse:
     repository = SqlAlchemyCreateSessionRepository(db_session)
 
+    _pager_operation_lock.acquire()
+
     try:
+        _ensure_service_available(db_session, body.service_id)
         result = create_session(
             CreateSessionRequest(
                 service_id=body.service_id,
@@ -1656,6 +1701,9 @@ def create_session_endpoint(
         db_session.rollback()
         raise
 
+    finally:
+        _pager_operation_lock.release()
+
     return CreateSessionResponse(session_id=result.session_id)
 
 
@@ -1672,7 +1720,10 @@ def assign_volunteer_endpoint(
 ) -> AssignVolunteerResponse:
     repository = SqlAlchemyAssignVolunteerRepository(db_session)
 
+    _pager_operation_lock.acquire()
+
     try:
+        _ensure_session_service_available(db_session, session_id)
         result = assign_volunteer(
             AssignVolunteerRequest(
                 session_id=session_id,
@@ -1721,6 +1772,9 @@ def assign_volunteer_endpoint(
     except Exception:
         db_session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return AssignVolunteerResponse(
         assignment_id=result.assignment_id,
@@ -1772,6 +1826,7 @@ def get_pending_attendances_endpoint(
     db_session: Annotated[Session, Depends(get_db_session)],
     _auth: Annotated[User, Depends(require_bearer_token)],
 ) -> PendingAttendanceReport:
+    _ensure_service_available(db_session, service_id)
     repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
     try:
         return get_pending_attendances(repository, service_id, datetime.now())
@@ -1795,6 +1850,7 @@ def regularize_attendances_endpoint(
     repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
     with _pager_operation_lock:
         try:
+            _ensure_service_available(db_session, service_id)
             regularize_pending_attendances(
                 repository,
                 service_id=service_id,
@@ -1831,6 +1887,7 @@ def confirm_previous_pager_return_endpoint(
     repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
     with _pager_operation_lock:
         try:
+            _ensure_service_available(db_session, service_id)
             confirm_previous_pager_return(
                 repository,
                 service_id=service_id,
@@ -1867,6 +1924,7 @@ def check_in_child_endpoint(
     _pager_operation_lock.acquire()
 
     try:
+        _ensure_session_service_available(db_session, body.session_id)
         result = check_in_child(
             CheckInRequest(
                 child_id=body.child_id,
@@ -2171,75 +2229,81 @@ def update_recurring_service_schedule_endpoint(
     db_session: Annotated[Session, Depends(get_db_session)],
     _auth: Annotated[User, Depends(require_admin)],
 ) -> dict[str, object]:
-    schedule = db_session.get(RecurringServiceScheduleModel, schedule_id)
+    with _recurring_service_generation_lock, _pager_operation_lock:
+        schedule = db_session.get(RecurringServiceScheduleModel, schedule_id)
 
-    if schedule is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Recurring service schedule not found",
-        )
-
-    updates = body.model_dump(exclude_unset=True)
-
-    for field in ("frequency", "starts_at", "ends_at", "is_active"):
-        if field in updates and updates[field] is None:
+        if schedule is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{field} cannot be null",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recurring service schedule not found",
             )
 
-    frequency = updates.get("frequency", schedule.frequency)
-    start_date = updates.get("start_date", schedule.start_date)
-    weekday = updates.get("weekday", schedule.weekday)
+        updates = body.model_dump(exclude_unset=True)
 
-    if "weekday" not in updates:
-        if frequency != "weekly":
-            weekday = None
-        elif start_date is not None:
-            weekday = start_date.weekday()
+        for field in ("frequency", "starts_at", "ends_at", "is_active"):
+            if field in updates and updates[field] is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"{field} cannot be null",
+                )
 
-    try:
-        validated = CreateRecurringServiceScheduleBody.model_validate(
-            {
-                "name": updates.get("name", schedule.name),
-                "frequency": frequency,
-                "start_date": start_date,
-                "weekday": weekday,
-                "starts_at": updates.get("starts_at", schedule.starts_at),
-                "ends_at": updates.get("ends_at", schedule.ends_at),
-            }
-        )
-    except ValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=exc.errors(
-                include_context=False,
-                include_input=False,
-                include_url=False,
-            ),
-        ) from exc
+        frequency = updates.get("frequency", schedule.frequency)
+        start_date = updates.get("start_date", schedule.start_date)
+        weekday = updates.get("weekday", schedule.weekday)
 
-    try:
-        schedule.name = validated.name
-        schedule.frequency = validated.frequency
-        schedule.start_date = validated.start_date
-        schedule.weekday = validated.weekday
-        schedule.day_of_month = (
-            validated.start_date.day
-            if validated.frequency == "monthly" and validated.start_date is not None
-            else None
-        )
-        schedule.starts_at = validated.starts_at
-        schedule.ends_at = validated.ends_at
-        schedule.is_active = updates.get("is_active", schedule.is_active)
+        if "weekday" not in updates:
+            if frequency != "weekly":
+                weekday = None
+            elif start_date is not None:
+                weekday = start_date.weekday()
 
-        db_session.commit()
-        db_session.refresh(schedule)
-    except Exception:
-        db_session.rollback()
-        raise
+        try:
+            validated = CreateRecurringServiceScheduleBody.model_validate(
+                {
+                    "name": updates.get("name", schedule.name),
+                    "frequency": frequency,
+                    "start_date": start_date,
+                    "weekday": weekday,
+                    "starts_at": updates.get("starts_at", schedule.starts_at),
+                    "ends_at": updates.get("ends_at", schedule.ends_at),
+                }
+            )
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.errors(
+                    include_context=False,
+                    include_input=False,
+                    include_url=False,
+                ),
+            ) from exc
 
-    return _serialize_recurring_service_schedule(schedule)
+        try:
+            schedule.name = validated.name
+            schedule.frequency = validated.frequency
+            schedule.start_date = validated.start_date
+            schedule.weekday = validated.weekday
+            schedule.day_of_month = (
+                validated.start_date.day
+                if validated.frequency == "monthly" and validated.start_date is not None
+                else None
+            )
+            schedule.starts_at = validated.starts_at
+            schedule.ends_at = validated.ends_at
+            schedule.is_active = updates.get("is_active", schedule.is_active)
+
+            if "is_active" in updates:
+                update_occurrence_availability(
+                    db_session, schedule.id, schedule.is_active, date.today()
+                )
+
+            db_session.commit()
+            db_session.refresh(schedule)
+        except Exception:
+            db_session.rollback()
+            raise
+
+        return _serialize_recurring_service_schedule(schedule)
 
 
 @app.post("/api/auth/login", response_model=LoginResponse)
@@ -2434,6 +2498,36 @@ def update_volunteer_endpoint(
     return {"status": "updated"}
 
 
+@app.patch(
+    "/api/volunteers/{volunteer_id}/status",
+    response_model=ListVolunteerResponse,
+    status_code=status.HTTP_200_OK,
+)
+def update_volunteer_status_endpoint(
+    volunteer_id: UUID,
+    body: UpdateVolunteerStatusBody,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_admin),
+) -> ListVolunteerResponse:
+    repository = SqlAlchemyVolunteerRepository(db_session)
+
+    try:
+        volunteer = update_volunteer_status(volunteer_id, body.is_active, repository)
+        db_session.commit()
+    except UpdateVolunteerNotFoundError as exc:
+        db_session.rollback()
+        raise HTTPException(status_code=404, detail="Volunteer not found") from exc
+    except Exception:
+        db_session.rollback()
+        raise
+
+    return ListVolunteerResponse(
+        id=volunteer.id,
+        full_name=volunteer.full_name,
+        is_active=volunteer.is_active,
+    )
+
+
 @app.get(
     "/api/users",
     response_model=list[ListUserResponse],
@@ -2458,6 +2552,61 @@ def list_users_endpoint(
     ]
 
 
+@contextmanager
+def _user_management_transaction(
+    session: Session,
+    authenticated_user: User,
+    *,
+    admin_only: bool = True,
+) -> Iterator[SqlAlchemyUserRepository]:
+    # The desktop deployment runs one backend process. Serialize account
+    # writes so checking the last administrator and committing are atomic
+    # relative to the other account-management requests.
+    with _user_management_lock:
+        # Authentication has only performed reads. Finish that transaction
+        # before rechecking permissions under the lock.
+        session.rollback()
+        repository = SqlAlchemyUserRepository(session)
+        try:
+            actor = repository.get_by_id(authenticated_user.id)
+            if actor is None or not actor.is_active:
+                raise HTTPException(
+                    status_code=401, detail="User not found or inactive"
+                )
+            if admin_only and actor.role != "admin":
+                raise HTTPException(status_code=403, detail="Admin access required")
+
+            yield repository
+            session.commit()
+        except (UserNotFoundError, ChangePasswordUserNotFoundError) as exc:
+            session.rollback()
+            code = 404 if admin_only else 401
+            detail = "User not found" if admin_only else "User not found or inactive"
+            raise HTTPException(status_code=code, detail=detail) from exc
+        except InvalidCurrentPasswordError as exc:
+            session.rollback()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (UsernameAlreadyExistsError, UserManagementConflictError) as exc:
+            session.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except IntegrityError as exc:
+            session.rollback()
+            message = str(exc.orig).lower()
+            if "unique constraint failed" in message and (
+                "users.username" in message or "uq_users_username_lower" in message
+            ):
+                raise HTTPException(
+                    status_code=409, detail="Username already exists"
+                ) from exc
+            raise
+        except Exception:
+            session.rollback()
+            raise
+
+
 @app.post(
     "/api/users",
     response_model=CreateUserResponse,
@@ -2468,38 +2617,21 @@ def create_user_endpoint(
     db_session: Session = Depends(get_db_session),
     _auth: User = Depends(require_admin),
 ) -> CreateUserResponse:
-    repository = SqlAlchemyUserRepository(db_session)
-
-    try:
+    with _user_management_transaction(db_session, _auth) as repository:
         user_id = create_user(
             CreateUserRequest(
                 username=body.username,
                 password=body.password,
+                role=body.role,
             ),
             repository,
             PasswordHasher(),
         )
 
-        db_session.commit()
-
-    except UsernameAlreadyExistsError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
-
-    except ValueError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-
     return CreateUserResponse(
         id=user_id,
         username=body.username.strip(),
-        role="volunteer",
+        role=body.role,
         is_active=True,
     )
 
@@ -2515,29 +2647,48 @@ def update_user_status_endpoint(
     db_session: Session = Depends(get_db_session),
     _auth: User = Depends(require_admin),
 ) -> UpdateUserStatusResponse:
-    repository = SqlAlchemyUserRepository(db_session)
-
-    try:
+    with _user_management_transaction(db_session, _auth) as repository:
+        authorize_user_status_change(
+            repository,
+            actor_id=_auth.id,
+            user_id=user_id,
+            is_active=body.is_active,
+        )
         updated_user = update_user_status(
             user_id=user_id,
             is_active=body.is_active,
             repository=repository,
         )
 
-        db_session.commit()
-
-    except UserNotFoundError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        ) from exc
-
     return UpdateUserStatusResponse(
         id=updated_user.id,
         username=updated_user.username,
         role=updated_user.role,
         is_active=updated_user.is_active,
+    )
+
+
+@app.patch("/api/users/{user_id}", response_model=ListUserResponse)
+def update_user_profile_endpoint(
+    user_id: UUID,
+    body: UpdateUserProfileBody,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_admin),
+) -> ListUserResponse:
+    with _user_management_transaction(db_session, _auth) as repository:
+        updated = update_user_profile(
+            repository,
+            actor_id=_auth.id,
+            user_id=user_id,
+            username=body.username,
+            role=body.role,
+        )
+
+    return ListUserResponse(
+        id=updated.id,
+        username=updated.username,
+        role=updated.role,
+        is_active=updated.is_active,
     )
 
 
@@ -2550,36 +2701,33 @@ def change_own_password_endpoint(
     db_session: Session = Depends(get_db_session),
     authenticated_user: User = Depends(require_bearer_token),
 ) -> None:
-    repository = SqlAlchemyUserRepository(db_session)
-    hasher = PasswordHasher()
-
-    try:
+    with _user_management_transaction(
+        db_session, authenticated_user, admin_only=False
+    ) as repository:
         change_password(
             user_id=authenticated_user.id,
             current_password=body.current_password,
             new_password=body.new_password,
             repository=repository,
-            password_hasher=hasher,
+            password_hasher=PasswordHasher(),
         )
-        db_session.commit()
 
-    except InvalidCurrentPasswordError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
-        ) from exc
 
-    except ChangePasswordUserNotFoundError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or inactive",
-        ) from exc
-
-    except ValueError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+@app.patch(
+    "/api/users/{user_id}/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def reset_user_password_endpoint(
+    user_id: UUID,
+    body: ResetUserPasswordBody,
+    db_session: Session = Depends(get_db_session),
+    _auth: User = Depends(require_admin),
+) -> None:
+    with _user_management_transaction(db_session, _auth) as repository:
+        reset_user_password(
+            repository,
+            PasswordHasher(),
+            actor_id=_auth.id,
+            user_id=user_id,
+            new_password=body.new_password,
+        )

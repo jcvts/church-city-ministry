@@ -149,6 +149,9 @@ class ServiceModel(Base):
         ForeignKey("recurring_service_schedules.id"),
         nullable=True,
     )
+    is_cancelled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
 
 
 class RoomModel(Base):

@@ -109,6 +109,7 @@ class CreateSessionResponse(BaseModel):
 class CreateUserBody(BaseModel):
     username: str
     password: str
+    role: Literal["admin", "volunteer"] = "volunteer"
 
 
 class CreateUserResponse(BaseModel):
@@ -120,6 +121,25 @@ class CreateUserResponse(BaseModel):
 
 class UpdateUserStatusBody(BaseModel):
     is_active: bool
+
+
+class UpdateUserProfileBody(BaseModel):
+    username: str | None = None
+    role: Literal["admin", "volunteer"] | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided")
+        if "username" in self.model_fields_set and self.username is None:
+            raise ValueError("Username cannot be null")
+        if "role" in self.model_fields_set and self.role is None:
+            raise ValueError("Role cannot be null")
+        return self
+
+
+class ResetUserPasswordBody(BaseModel):
+    new_password: str
 
 
 class ChangePasswordBody(BaseModel):
@@ -288,6 +308,10 @@ class UpdateVolunteerBody(BaseModel):
                 raise ValueError("Volunteer name cannot be blank")
 
         return self
+
+
+class UpdateVolunteerStatusBody(BaseModel):
+    is_active: StrictBool
 
 
 class AssignVolunteerBody(BaseModel):

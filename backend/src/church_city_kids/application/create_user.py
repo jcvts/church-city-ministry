@@ -2,13 +2,19 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from church_city_kids.domain.user import User
+from church_city_kids.domain.user import (
+    User,
+    UserRole,
+    normalize_username,
+    validate_password,
+)
 
 
 @dataclass(frozen=True)
 class CreateUserRequest:
     username: str
     password: str
+    role: UserRole = "volunteer"
 
 
 class CreateUserRepository(Protocol):
@@ -30,16 +36,11 @@ def create_user(
     repository: CreateUserRepository,
     password_hasher: PasswordHasherProtocol,
 ) -> UUID:
-    username = request.username.strip()
+    username = normalize_username(request.username)
+    validate_password(request.password)
 
-    if not username:
-        raise ValueError("Username cannot be blank")
-
-    if len(request.password) < 12:
-        raise ValueError("Password must contain at least 12 characters")
-
-    if not request.password.strip():
-        raise ValueError("Password cannot contain only whitespace")
+    if request.role not in ("admin", "volunteer"):
+        raise ValueError("Invalid user role")
 
     existing_user = repository.get_by_username(username)
 
@@ -51,7 +52,7 @@ def create_user(
         username=username,
         password_hash=password_hasher.hash(request.password),
         is_active=True,
-        role="volunteer",
+        role=request.role,
     )
 
     repository.add(user)

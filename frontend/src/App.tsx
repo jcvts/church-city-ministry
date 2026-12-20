@@ -4,7 +4,8 @@ import './App.css'
 import CheckIn from './CheckIn'
 import CreateService from './CreateService'
 import FamilyManagement from './FamilyManagement'
-import RecurringServices from './RecurringServices'
+import AdminPanel from './AdminPanel'
+import { OwnPasswordPage } from './AdminManagement'
 import ServiceSelection, { type Service } from './ServiceSelection'
 import SessionSelection, { type Session } from './SessionSelection'
 
@@ -23,6 +24,7 @@ function App() {
   const [selectedService, setSelectedService] = useState<Service | null>(null)
   const [userRole, setUserRole] = useState<'admin' | 'volunteer' | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [showOwnPassword, setShowOwnPassword] = useState(false)
   const [showCreateService, setShowCreateService] = useState(false)
   const [showFamilies, setShowFamilies] = useState(false)
   const [selectedSession, setSelectedSession] = useState<Session | null>(null)
@@ -85,6 +87,15 @@ function App() {
 
 
 if (accessToken) {
+  if (showOwnPassword) {
+    return (
+      <OwnPasswordPage
+        accessToken={accessToken}
+        onBack={() => setShowOwnPassword(false)}
+      />
+    )
+  }
+
   if (showFamilies && userRole) {
     return (
       <FamilyManagement
@@ -108,7 +119,7 @@ if (accessToken) {
 
   if (showSettings && userRole === 'admin') {
     return (
-      <RecurringServices
+      <AdminPanel
         accessToken={accessToken}
         onBack={() => setShowSettings(false)}
       />
@@ -144,6 +155,7 @@ if (accessToken) {
       onSelectService={setSelectedService}
       onCreateService={() => setShowCreateService(true)}
       onOpenFamilies={() => setShowFamilies(true)}
+      onOwnPassword={() => setShowOwnPassword(true)}
       onOpenSettings={
         userRole === 'admin'
           ? () => setShowSettings(true)
@@ -154,6 +166,7 @@ if (accessToken) {
         setUserRole(null)
         setSelectedService(null)
         setShowSettings(false)
+        setShowOwnPassword(false)
         setShowCreateService(false)
         setShowFamilies(false)
         setUsername('')

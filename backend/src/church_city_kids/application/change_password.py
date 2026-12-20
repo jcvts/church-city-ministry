@@ -1,7 +1,7 @@
 from typing import Protocol
 from uuid import UUID
 
-from church_city_kids.domain.user import User
+from church_city_kids.domain.user import User, validate_password
 
 
 class ChangePasswordRepository(Protocol):
@@ -50,11 +50,7 @@ def change_password(
     ):
         raise InvalidCurrentPasswordError("Current password is incorrect")
 
-    if len(new_password) < 12:
-        raise ValueError("Password must contain at least 12 characters")
-
-    if not new_password.strip():
-        raise ValueError("Password cannot contain only whitespace")
+    validate_password(new_password)
 
     new_password_hash = password_hasher.hash(new_password)
 

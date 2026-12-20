@@ -1195,6 +1195,15 @@ class SqlAlchemyUserRepository:
 
         model.is_active = user.is_active
 
+    def update_profile(self, user: User) -> None:
+        model = self._session.get(UserModel, user.id)
+
+        if model is None:
+            raise ValueError("User not found")
+
+        model.username = user.username
+        model.role = user.role
+
     def update_password_hash(
         self,
         user_id: UUID,

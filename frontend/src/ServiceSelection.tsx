@@ -13,6 +13,7 @@ type ServiceSelectionProps = {
   onCreateService: () => void
   onOpenFamilies: () => void
   onLogout: () => void
+  onOwnPassword: () => void
   onOpenSettings?: () => void
 }
 
@@ -36,6 +37,7 @@ export default function ServiceSelection({
   onCreateService,
   onOpenFamilies,
   onLogout,
+  onOwnPassword,
   onOpenSettings,
 }: ServiceSelectionProps) {
   const [services, setServices] = useState<Service[]>([])
@@ -94,9 +96,12 @@ export default function ServiceSelection({
           </button>
           {onOpenSettings && (
             <button type="button" onClick={onOpenSettings}>
-            Configurações
+              Administração
             </button>
           )}
+          <button type="button" onClick={onOwnPassword}>
+            Minha senha
+          </button>
           <button type="button" onClick={onLogout}>
             Sair
           </button>

@@ -387,3 +387,38 @@ class PagerInventoryResponse(BaseModel):
     code: str
     is_active: bool
     has_active_assignment: bool
+
+
+class RegularizeAttendancesBody(BaseModel):
+    attendance_ids: list[UUID] = Field(min_length=1)
+    confirmed: StrictBool
+
+
+class ConfirmPagerReturnBody(BaseModel):
+    confirmed: StrictBool
+
+
+class FamilyChildBody(BaseModel):
+    full_name: str
+    birth_date: date
+
+
+class FamilyGuardianBody(BaseModel):
+    full_name: str
+    phone: str | None = None
+    relationship: str | None = None
+    authorized_pickup: StrictBool
+
+
+class CreateFamilyBody(BaseModel):
+    children: list[FamilyChildBody] = Field(min_length=1)
+    guardians: list[FamilyGuardianBody] = Field(min_length=1)
+
+
+class FamilyGuardianPermissionsBody(BaseModel):
+    authorized_pickup: StrictBool
+    relationship: str | None = None
+
+
+class FamilyMemberStatusBody(BaseModel):
+    is_active: StrictBool

@@ -81,7 +81,7 @@ class FakeCheckInRepository:
         *,
         family_id: UUID,
         service_id: UUID,
-        pager_id: UUID,
+        pager_id: UUID | None = None,
     ) -> list[PagerAssignment]:
         return [
             assignment

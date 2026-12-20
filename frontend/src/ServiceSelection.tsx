@@ -11,6 +11,7 @@ type ServiceSelectionProps = {
   accessToken: string
   onSelectService: (service: Service) => void
   onCreateService: () => void
+  onOpenFamilies: () => void
   onLogout: () => void
   onOpenSettings?: () => void
 }
@@ -33,6 +34,7 @@ export default function ServiceSelection({
   accessToken,
   onSelectService,
   onCreateService,
+  onOpenFamilies,
   onLogout,
   onOpenSettings,
 }: ServiceSelectionProps) {
@@ -87,6 +89,9 @@ export default function ServiceSelection({
           className="services-logo"
         />
         <div className="services-header-actions">
+          <button type="button" onClick={onOpenFamilies}>
+            Famílias
+          </button>
           {onOpenSettings && (
             <button type="button" onClick={onOpenSettings}>
             Configurações

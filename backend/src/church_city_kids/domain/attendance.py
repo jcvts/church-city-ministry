@@ -25,10 +25,12 @@ class Attendance:
     id: UUID = field(default_factory=uuid4)
     checked_out_at: datetime | None = None
     checked_out_by_guardian_id: UUID | None = None
+    regularized_at: datetime | None = None
+    regularized_by_user_id: UUID | None = None
 
     @property
     def is_active(self) -> bool:
-        return self.checked_out_at is None
+        return self.checked_out_at is None and self.regularized_at is None
 
 
 def check_in(
@@ -66,7 +68,7 @@ def check_out(
     attendance: Attendance,
     occurred_at: datetime,
 ) -> None:
-    if attendance.checked_out_at is not None:
+    if not attendance.is_active:
         raise AttendanceAlreadyCheckedOutError()
 
     if occurred_at < attendance.checked_in_at:

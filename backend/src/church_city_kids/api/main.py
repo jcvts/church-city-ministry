@@ -1,6 +1,7 @@
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from datetime import date, datetime, time, timedelta
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import asdict
+from datetime import UTC, date, datetime, time, timedelta
 from threading import Lock
 from typing import Annotated
 from uuid import UUID
@@ -31,6 +32,8 @@ from church_city_kids.api.schemas import (
     CheckOutResponse,
     ChildDetailsResponse,
     ChildResponse,
+    ConfirmPagerReturnBody,
+    CreateFamilyBody,
     CreatePagerBody,
     CreatePagerResponse,
     CreateRecurringServiceScheduleBody,
@@ -44,6 +47,10 @@ from church_city_kids.api.schemas import (
     CreateUserResponse,
     CreateVolunteerBody,
     CreateVolunteerResponse,
+    FamilyChildBody,
+    FamilyGuardianBody,
+    FamilyGuardianPermissionsBody,
+    FamilyMemberStatusBody,
     GuardianDetailResponse,
     ListPagerResponse,
     ListUserResponse,
@@ -54,6 +61,7 @@ from church_city_kids.api.schemas import (
     PagerInventoryResponse,
     RegisterChildBody,
     RegisterChildResponse,
+    RegularizeAttendancesBody,
     RoomResponse,
     UpdateChildBody,
     UpdateChildGuardianBody,
@@ -85,6 +93,14 @@ from church_city_kids.application.assign_volunteer import (
 from church_city_kids.application.assign_volunteer import (
     VolunteerNotFoundError as AssignVolunteerNotFoundError,
 )
+from church_city_kids.application.attendance_regularization import (
+    PendingAttendanceReport,
+    ReceptionServiceNotFoundError,
+    RegularizationConflictError,
+    confirm_previous_pager_return,
+    get_pending_attendances,
+    regularize_pending_attendances,
+)
 from church_city_kids.application.authenticate_user import authenticate_user
 from church_city_kids.application.change_password import (
     InvalidCurrentPasswordError,
@@ -97,6 +113,7 @@ from church_city_kids.application.check_in import (
     CheckInRequest,
     ChildNotFoundError,
     PagerRequiredError,
+    PendingAttendanceError,
     SessionNotFoundError,
     check_in_child,
 )
@@ -136,6 +153,19 @@ from church_city_kids.application.create_user import (
 from church_city_kids.application.create_volunteer import (
     CreateVolunteerRequest,
     create_volunteer,
+)
+from church_city_kids.application.family_management import (
+    FamilyChildInput,
+    FamilyGuardianInput,
+    FamilyManagementConflictError,
+    FamilyManagementNotFoundError,
+    FamilyProfile,
+    add_family_child,
+    add_family_guardian,
+    create_family,
+    get_family_profile,
+    search_families,
+    update_family_guardian_permissions,
 )
 from church_city_kids.application.generate_recurring_services import (
     RecurringServiceSchedule,
@@ -283,6 +313,7 @@ from church_city_kids.infrastructure.persistence.models import (
 from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyAddChildGuardianRepository,
     SqlAlchemyAssignVolunteerRepository,
+    SqlAlchemyAttendanceRegularizationRepository,
     SqlAlchemyCheckInRepository,
     SqlAlchemyCheckOutRepository,
     SqlAlchemyChildAttendanceHistoryRepository,
@@ -290,6 +321,7 @@ from church_city_kids.infrastructure.persistence.repositories import (
     SqlAlchemyCreateRoomRepository,
     SqlAlchemyCreateServiceRepository,
     SqlAlchemyCreateSessionRepository,
+    SqlAlchemyFamilyManagementRepository,
     SqlAlchemyGetChildDetailsRepository,
     SqlAlchemyGetFamilyDetailsRepository,
     SqlAlchemyGetGuardianDetailsRepository,
@@ -550,6 +582,14 @@ def get_child_attendance_history_endpoint(
                 else None
             ),
             "checked_out_by_guardian_name": item.checked_out_by_guardian_name,
+            **(
+                {
+                    "regularized_at": item.regularized_at.isoformat(),
+                    "regularized_by_user_id": str(item.regularized_by_user_id),
+                }
+                if item.regularized_at is not None
+                else {}
+            ),
         }
         for item in history
     ]
@@ -577,12 +617,155 @@ def list_families_endpoint(
     ]
 
 
+@contextmanager
+def _family_management_transaction(session: Session) -> Iterator[None]:
+    try:
+        yield
+        session.commit()
+    except FamilyManagementNotFoundError as exc:
+        session.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FamilyManagementConflictError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        session.rollback()
+        raise
+
+
+@app.get("/api/families/search")
+def search_families_endpoint(
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+    q: str = "",
+) -> list[FamilyProfile]:
+    return search_families(SqlAlchemyFamilyManagementRepository(session), q)
+
+
+@app.post("/api/families", status_code=status.HTTP_201_CREATED)
+def create_family_endpoint(
+    body: CreateFamilyBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> FamilyProfile:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        result = create_family(
+            repository,
+            [FamilyChildInput(**item.model_dump()) for item in body.children],
+            [FamilyGuardianInput(**item.model_dump()) for item in body.guardians],
+        )
+    return result
+
+
+@app.post("/api/families/{family_id}/children", status_code=status.HTTP_201_CREATED)
+def add_family_child_endpoint(
+    family_id: UUID,
+    body: FamilyChildBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> ChildResponse:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        child = add_family_child(
+            repository,
+            family_id,
+            FamilyChildInput(**body.model_dump()),
+        )
+    return ChildResponse(
+        id=child.id,
+        family_id=child.family_id,
+        full_name=child.full_name,
+        birth_date=child.birth_date,
+    )
+
+
+@app.post("/api/families/{family_id}/guardians", status_code=status.HTTP_201_CREATED)
+def add_family_guardian_endpoint(
+    family_id: UUID,
+    body: FamilyGuardianBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, UUID]:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        guardian_id = add_family_guardian(
+            repository,
+            family_id,
+            FamilyGuardianInput(**body.model_dump()),
+        )
+    return {"guardian_id": guardian_id}
+
+
+@app.patch("/api/families/{family_id}/guardians/{guardian_id}/permissions")
+def update_family_guardian_permissions_endpoint(
+    family_id: UUID,
+    guardian_id: UUID,
+    body: FamilyGuardianPermissionsBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, str]:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        update_family_guardian_permissions(
+            repository,
+            family_id,
+            guardian_id,
+            authorized_pickup=body.authorized_pickup,
+            relationship=body.relationship,
+            update_relationship="relationship" in body.model_fields_set,
+        )
+    return {"status": "updated"}
+
+
+@app.patch("/api/admin/children/{child_id}/status")
+def update_family_child_status_endpoint(
+    child_id: UUID,
+    body: FamilyMemberStatusBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> dict[str, str]:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        if not repository.set_child_active(child_id, body.is_active):
+            raise FamilyManagementNotFoundError("Child not found")
+    return {"status": "updated"}
+
+
+@app.patch("/api/admin/guardians/{guardian_id}/status")
+def update_family_guardian_status_endpoint(
+    guardian_id: UUID,
+    body: FamilyMemberStatusBody,
+    session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_admin)],
+) -> dict[str, str]:
+    repository = SqlAlchemyFamilyManagementRepository(session)
+    with _family_management_transaction(session):
+        if not repository.set_guardian_active(guardian_id, body.is_active):
+            raise FamilyManagementNotFoundError("Guardian not found")
+    return {"status": "updated"}
+
+
 @app.get("/api/families/{family_id}")
 def get_family_details_endpoint(
     family_id: UUID,
     session: Annotated[Session, Depends(get_db_session)],
     _auth: Annotated[User, Depends(require_bearer_token)],
+    include_permissions: bool = False,
 ) -> dict[str, object]:
+    if include_permissions:
+        try:
+            return asdict(
+                get_family_profile(
+                    SqlAlchemyFamilyManagementRepository(session), family_id
+                )
+            )
+        except FamilyManagementNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     repository = SqlAlchemyGetFamilyDetailsRepository(session)
 
     family = get_family_details(
@@ -1367,6 +1550,8 @@ def close_session_endpoint(
 ) -> dict[str, str]:
     repository = SqlAlchemyManageSessionRepository(db_session)
 
+    _pager_operation_lock.acquire()
+
     try:
         result = close_session(
             session_id=session_id,
@@ -1399,6 +1584,9 @@ def close_session_endpoint(
     except Exception:
         db_session.rollback()
         raise
+
+    finally:
+        _pager_operation_lock.release()
 
     return {
         "session_id": str(result.session_id),
@@ -1572,6 +1760,98 @@ def remove_volunteer_assignment_endpoint(
 _pager_operation_lock = Lock()
 
 
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+@app.get("/api/services/{service_id}/pending-attendances")
+def get_pending_attendances_endpoint(
+    service_id: UUID,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> PendingAttendanceReport:
+    repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
+    try:
+        return get_pending_attendances(repository, service_id, datetime.now())
+    except ReceptionServiceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Service not found") from exc
+
+
+@app.post("/api/services/{service_id}/regularize-attendances")
+def regularize_attendances_endpoint(
+    service_id: UUID,
+    body: RegularizeAttendancesBody,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, list[UUID]]:
+    if not body.confirmed or len(set(body.attendance_ids)) != len(body.attendance_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit confirmation and unique attendance IDs required",
+        )
+
+    repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
+    with _pager_operation_lock:
+        try:
+            regularize_pending_attendances(
+                repository,
+                service_id=service_id,
+                attendance_ids=body.attendance_ids,
+                user_id=_auth.id,
+                now=datetime.now(),
+                occurred_at=datetime.now(UTC).replace(tzinfo=None),
+            )
+            db_session.commit()
+        except ReceptionServiceNotFoundError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=404, detail="Service not found") from exc
+        except RegularizationConflictError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception:
+            db_session.rollback()
+            raise
+
+    return {"regularized_attendance_ids": body.attendance_ids}
+
+
+@app.post("/api/services/{service_id}/pending-pagers/{assignment_id}/confirm-return")
+def confirm_previous_pager_return_endpoint(
+    service_id: UUID,
+    assignment_id: UUID,
+    body: ConfirmPagerReturnBody,
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, UUID]:
+    if not body.confirmed:
+        raise HTTPException(status_code=422, detail="Explicit confirmation required")
+
+    repository = SqlAlchemyAttendanceRegularizationRepository(db_session)
+    with _pager_operation_lock:
+        try:
+            confirm_previous_pager_return(
+                repository,
+                service_id=service_id,
+                assignment_id=assignment_id,
+                now=datetime.now(),
+                occurred_at=datetime.now(UTC).replace(tzinfo=None),
+            )
+            db_session.commit()
+        except ReceptionServiceNotFoundError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=404, detail="Service not found") from exc
+        except RegularizationConflictError as exc:
+            db_session.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception:
+            db_session.rollback()
+            raise
+
+    return {"assignment_id": assignment_id}
+
+
 @app.post(
     "/api/check-ins",
     response_model=CheckInResponse,
@@ -1591,7 +1871,7 @@ def check_in_child_endpoint(
             CheckInRequest(
                 child_id=body.child_id,
                 session_id=body.session_id,
-                occurred_at=body.occurred_at,
+                occurred_at=_naive_utc(body.occurred_at),
                 pager_id=body.pager_id,
             ),
             repository,
@@ -1633,6 +1913,16 @@ def check_in_child_endpoint(
             detail=details[type(exc)],
         ) from exc
 
+    except PendingAttendanceError as exc:
+        db_session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "pending_attendance",
+                "attendance_ids": [str(item) for item in exc.attendance_ids],
+            },
+        ) from exc
+
     except PagerRequiredError as exc:
         db_session.rollback()
         raise HTTPException(
@@ -1668,13 +1958,6 @@ def check_in_child_endpoint(
             detail="Child age is out of range",
         ) from exc
 
-    except PagerRequiredError as exc:
-        db_session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Pager is required",
-        ) from exc
-
     except Exception:
         db_session.rollback()
         raise
@@ -1704,7 +1987,7 @@ def check_out_child_endpoint(
             CheckOutRequest(
                 attendance_id=body.attendance_id,
                 guardian_id=body.guardian_id,
-                occurred_at=body.occurred_at,
+                occurred_at=_naive_utc(body.occurred_at),
             ),
             repository,
         )
@@ -1790,6 +2073,17 @@ def list_recurring_services_endpoint(
     ).all()
 
     return [_serialize_recurring_service_schedule(schedule) for schedule in schedules]
+
+
+@app.get("/api/settings")
+def get_reception_settings_endpoint(
+    db_session: Annotated[Session, Depends(get_db_session)],
+    _auth: Annotated[User, Depends(require_bearer_token)],
+) -> dict[str, bool]:
+    settings = SqlAlchemyMinistrySettingsRepository(db_session).get()
+    return {
+        "pager_required": settings.pager_required if settings is not None else False
+    }
 
 
 @app.get("/api/admin/settings")

@@ -9048,10 +9048,12 @@ def make_pager_check_in_payload(
     }
 
 
+@pytest.mark.parametrize("pager_required", [True, False])
 @pytest.mark.parametrize("select_same_pager", [True, False])
 def test_check_in_siblings_share_pager_across_rooms(
     api_client: tuple[TestClient, Session],
     select_same_pager: bool,
+    pager_required: bool,
 ) -> None:
     client, verification_session = api_client
     headers = create_authenticated_headers(verification_session)
@@ -9068,6 +9070,7 @@ def test_check_in_siblings_share_pager_across_rooms(
 
     pager_id = uuid4()
 
+    verification_session.add(MinistrySettingsModel(id=1, pager_required=pager_required))
     verification_session.add(PagerModel(id=pager_id, code="1-01", is_active=True))
     verification_session.commit()
 
@@ -9751,3 +9754,212 @@ def test_list_service_attendances_includes_family_pager(
 
     # Assignments from another service are excluded.
     assert pager_by_child[str(child_ids[3])] is None
+
+
+@pytest.mark.parametrize("role", ["admin", "volunteer"])
+def test_previous_service_attendance_regularization(
+    api_client: tuple[TestClient, Session],
+    role: str,
+) -> None:
+    from datetime import UTC, timedelta
+
+    client, db = api_client
+    headers = create_authenticated_headers(db, role=role)
+    child_id, current_session_id = create_check_in_scenario(db)
+    child = db.get(ChildModel, child_id)
+    current_session = db.get(SessionModel, current_session_id)
+    assert child is not None and current_session is not None
+    current = db.get(ServiceModel, current_session.service_id)
+    assert current is not None
+
+    local_now = datetime.now()
+    event_now = datetime.now(UTC).replace(tzinfo=None)
+    current.starts_at = local_now
+    current.ends_at = local_now + timedelta(hours=2)
+    current_session.min_age_years = 0
+    current_session.max_age_years = 18
+    service_id = current.id
+    old_service_id = uuid4()
+    old_session_id = uuid4()
+    old_attendance_id = uuid4()
+    old_sibling_attendance_id = uuid4()
+    sibling_id = uuid4()
+    pager_id = uuid4()
+    assignment_id = uuid4()
+    old_time = event_now - timedelta(days=2)
+    family_id = child.family_id
+    room_id = current_session.room_id
+
+    db.add_all(
+        [
+            ServiceModel(
+                id=old_service_id,
+                name="Previous service",
+                starts_at=local_now - timedelta(days=2, hours=2),
+                ends_at=local_now - timedelta(days=2),
+            ),
+            ChildModel(
+                id=sibling_id,
+                family_id=family_id,
+                full_name="Sibling",
+                birth_date=child.birth_date,
+                is_active=True,
+            ),
+            PagerModel(id=pager_id, code="PENDING-01", is_active=True),
+        ]
+    )
+    db.flush()
+    db.add(
+        SessionModel(
+            id=old_session_id,
+            service_id=old_service_id,
+            room_id=room_id,
+            name="Previous session",
+            min_age_years=0,
+            max_age_years=18,
+            status="open",
+        )
+    )
+    db.flush()
+    db.add_all(
+        [
+            AttendanceModel(
+                id=old_attendance_id,
+                child_id=child_id,
+                session_id=old_session_id,
+                checked_in_at=old_time,
+            ),
+            AttendanceModel(
+                id=old_sibling_attendance_id,
+                child_id=sibling_id,
+                session_id=old_session_id,
+                checked_in_at=old_time,
+            ),
+            PagerAssignmentModel(
+                id=assignment_id,
+                pager_id=pager_id,
+                family_id=family_id,
+                service_id=old_service_id,
+                assigned_at=old_time,
+                released_at=None,
+            ),
+        ]
+    )
+    db.commit()
+
+    base_url = f"/api/services/{service_id}"
+    pending_url = f"{base_url}/pending-attendances"
+    regularize_url = f"{base_url}/regularize-attendances"
+    return_url = f"{base_url}/pending-pagers/{assignment_id}/confirm-return"
+    close_url = f"/api/sessions/{old_session_id}/close"
+    payload = {
+        "child_id": str(child_id),
+        "session_id": str(current_session_id),
+        "occurred_at": datetime.now(UTC).isoformat(),
+    }
+    assert client.get(pending_url).status_code == 401
+    response = client.get(pending_url, headers=headers)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert {item["attendance_id"] for item in report["attendances"]} == {
+        str(old_attendance_id),
+        str(old_sibling_attendance_id),
+    }
+    assert report["pager_assignments"][0]["can_confirm_return"] is False
+    assert client.post(close_url, headers=headers).status_code == 409
+    assert (
+        client.post(return_url, headers=headers, json={"confirmed": True}).status_code
+        == 409
+    )
+    response = client.post("/api/check-ins", headers=headers, json=payload)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {
+        "code": "pending_attendance",
+        "attendance_ids": [str(old_attendance_id)],
+    }
+
+    ids = [str(old_attendance_id), str(old_sibling_attendance_id)]
+    assert (
+        client.post(
+            regularize_url,
+            headers=headers,
+            json={"attendance_ids": ids, "confirmed": False},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            regularize_url,
+            headers=headers,
+            json={"attendance_ids": [ids[0], str(uuid4())], "confirmed": True},
+        ).status_code
+        == 409
+    )
+    db.expire_all()
+    old_record = db.get(AttendanceModel, old_attendance_id)
+    assert old_record is not None and old_record.regularized_at is None
+
+    # Exercise individual and batch confirmation.
+    groups = [[ids[0]], [ids[1]]] if role == "volunteer" else [ids]
+    for group in groups:
+        response = client.post(
+            regularize_url,
+            headers=headers,
+            json={"attendance_ids": group, "confirmed": True},
+        )
+        assert response.status_code == 200, response.text
+
+    db.expire_all()
+    for attendance_id in (old_attendance_id, old_sibling_attendance_id):
+        record = db.get(AttendanceModel, attendance_id)
+        assert record is not None
+        assert record.checked_out_at is None
+        assert record.checked_out_by_guardian_id is None
+        assert record.regularized_at is not None
+        assert record.regularized_by_user_id is not None
+        actor = db.get(UserModel, record.regularized_by_user_id)
+        assert actor is not None and actor.role == role
+    assignment = db.get(PagerAssignmentModel, assignment_id)
+    assert assignment is not None and assignment.released_at is None
+
+    response = client.get(
+        f"/api/services/{old_service_id}/attendances", headers=headers
+    )
+    assert response.status_code == 200 and response.json() == []
+    response = client.get(pending_url, headers=headers)
+    assert response.status_code == 200 and response.json()["attendances"] == []
+    assert response.json()["pager_assignments"][0]["can_confirm_return"] is True
+    assert client.post(close_url, headers=headers).status_code == 200
+
+    history = client.get(f"/api/children/{child_id}/attendance", headers=headers)
+    assert history.status_code == 200
+    assert history.json()[0]["checked_out_at"] is None
+    assert history.json()[0]["regularized_at"] is not None
+
+    assert (
+        client.post(return_url, headers=headers, json={"confirmed": False}).status_code
+        == 422
+    )
+    response = client.post(return_url, headers=headers, json={"confirmed": True})
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert assignment.released_at is not None
+
+    response = client.post("/api/check-ins", headers=headers, json=payload)
+    assert response.status_code == 201, response.text
+    new_id = response.json()["attendance_id"]
+    response = client.post("/api/check-ins", headers=headers, json=payload)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Child already checked in"
+    response = client.post(
+        regularize_url,
+        headers=headers,
+        json={"attendance_ids": [new_id], "confirmed": True},
+    )
+    assert response.status_code == 409
+    response = client.post(
+        regularize_url,
+        headers=headers,
+        json={"attendance_ids": ids, "confirmed": True},
+    )
+    assert response.status_code == 409

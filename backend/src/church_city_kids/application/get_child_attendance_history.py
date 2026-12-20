@@ -14,6 +14,8 @@ class ChildAttendanceHistoryItem:
     checked_in_at: datetime
     checked_out_at: datetime | None
     checked_out_by_guardian_name: str | None
+    regularized_at: datetime | None = None
+    regularized_by_user_id: UUID | None = None
 
 
 class ChildAttendanceHistoryRepository(Protocol):

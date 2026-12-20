@@ -278,6 +278,13 @@ class AttendanceModel(Base):
             "checked_out_at IS NULL OR checked_out_at >= checked_in_at",
             name="ck_attendances_valid_checkout",
         ),
+        CheckConstraint(
+            "(regularized_at IS NULL AND regularized_by_user_id IS NULL) OR "
+            "(regularized_at IS NOT NULL AND regularized_by_user_id IS NOT NULL "
+            "AND checked_out_at IS NULL AND checked_out_by_guardian_id IS NULL "
+            "AND regularized_at >= checked_in_at)",
+            name="ck_attendances_valid_regularization",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -299,6 +306,12 @@ class AttendanceModel(Base):
     )
     checked_out_by_guardian_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("guardians.id"),
+        nullable=True,
+    )
+
+    regularized_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    regularized_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", name="fk_attendances_regularized_by_user"),
         nullable=True,
     )
 

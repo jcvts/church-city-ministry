@@ -9,6 +9,12 @@ from church_city_kids.application.add_child_guardian import AddChildGuardianRepo
 from church_city_kids.application.assign_volunteer import (
     AssignVolunteerRepository,
 )
+from church_city_kids.application.attendance_regularization import (
+    PendingAttendance,
+    PendingAttendanceReport,
+    PendingPagerReturn,
+    is_previous_service,
+)
 from church_city_kids.application.check_in import CheckInRepository
 from church_city_kids.application.check_out import CheckOutRepository
 from church_city_kids.application.create_pager import (
@@ -654,6 +660,7 @@ class SqlAlchemyCheckInRepository(CheckInRepository):
         statement = select(AttendanceModel).where(
             AttendanceModel.child_id == child_id,
             AttendanceModel.checked_out_at.is_(None),
+            AttendanceModel.regularized_at.is_(None),
         )
 
         models = self._session.scalars(statement).all()
@@ -697,17 +704,20 @@ class SqlAlchemyCheckInRepository(CheckInRepository):
         *,
         family_id: UUID,
         service_id: UUID,
-        pager_id: UUID,
+        pager_id: UUID | None = None,
     ) -> list[PagerAssignment]:
+        assignment_scope = (PagerAssignmentModel.family_id == family_id) & (
+            PagerAssignmentModel.service_id == service_id
+        )
+
+        if pager_id is not None:
+            assignment_scope = assignment_scope | (
+                PagerAssignmentModel.pager_id == pager_id
+            )
+
         statement = select(PagerAssignmentModel).where(
             PagerAssignmentModel.released_at.is_(None),
-            (
-                (PagerAssignmentModel.pager_id == pager_id)
-                | (
-                    (PagerAssignmentModel.family_id == family_id)
-                    & (PagerAssignmentModel.service_id == service_id)
-                )
-            ),
+            assignment_scope,
         )
 
         models = self._session.scalars(statement).all()
@@ -793,6 +803,8 @@ class SqlAlchemyCheckOutRepository(CheckOutRepository):
             checked_in_at=model.checked_in_at,
             checked_out_at=model.checked_out_at,
             checked_out_by_guardian_id=model.checked_out_by_guardian_id,
+            regularized_at=model.regularized_at,
+            regularized_by_user_id=model.regularized_by_user_id,
         )
 
     def save_attendance(
@@ -860,6 +872,7 @@ class SqlAlchemyCheckOutRepository(CheckOutRepository):
                 ChildModel.family_id == family_id,
                 SessionModel.service_id == service_id,
                 AttendanceModel.checked_out_at.is_(None),
+                AttendanceModel.regularized_at.is_(None),
                 AttendanceModel.id != exclude_attendance_id,
             )
             .limit(1)
@@ -1031,6 +1044,7 @@ class SqlAlchemyManageSessionRepository(ManageSessionRepository):
             .where(
                 AttendanceModel.session_id == session_id,
                 AttendanceModel.checked_out_at.is_(None),
+                AttendanceModel.regularized_at.is_(None),
             )
         )
 
@@ -1393,6 +1407,8 @@ class SqlAlchemyChildAttendanceHistoryRepository:
                 checked_in_at=attendance.checked_in_at,
                 checked_out_at=attendance.checked_out_at,
                 checked_out_by_guardian_name=guardian_name,
+                regularized_at=attendance.regularized_at,
+                regularized_by_user_id=attendance.regularized_by_user_id,
             )
             for (
                 attendance,
@@ -1445,6 +1461,7 @@ class SqlAlchemyServiceAttendanceRepository:
             .where(
                 SessionModel.service_id == service_id,
                 AttendanceModel.checked_out_at.is_(None),
+                AttendanceModel.regularized_at.is_(None),
             )
             .order_by(
                 RoomModel.name,
@@ -1743,3 +1760,193 @@ class SqlAlchemyListPagerInventoryRepository(ListPagerInventoryRepository):
             )
             for pager_model, assignment_id in results
         ]
+
+
+class SqlAlchemyAttendanceRegularizationRepository:
+    def __init__(self, session: DbSession) -> None:
+        self._session = session
+
+    def list_pending(
+        self, service_id: UUID, now: datetime
+    ) -> PendingAttendanceReport | None:
+        current = self._session.get(ServiceModel, service_id)
+        if current is None:
+            return None
+
+        previous_services = self._session.scalars(
+            select(ServiceModel).where(ServiceModel.starts_at < current.starts_at)
+        ).all()
+        previous = {
+            service.id: service
+            for service in previous_services
+            if is_previous_service(
+                starts_at=service.starts_at,
+                ends_at=service.ends_at,
+                current_starts_at=current.starts_at,
+                now=now,
+            )
+        }
+
+        if not previous:
+            return PendingAttendanceReport(attendances=[], pager_assignments=[])
+
+        rows = self._session.execute(
+            select(AttendanceModel, ChildModel, SessionModel, RoomModel.name)
+            .select_from(AttendanceModel)
+            .join(ChildModel, AttendanceModel.child_id == ChildModel.id)
+            .join(SessionModel, AttendanceModel.session_id == SessionModel.id)
+            .join(RoomModel, RoomModel.id == SessionModel.room_id)
+            .where(
+                SessionModel.service_id.in_(previous),
+                AttendanceModel.checked_out_at.is_(None),
+                AttendanceModel.regularized_at.is_(None),
+            )
+            .order_by(SessionModel.service_id, ChildModel.full_name, AttendanceModel.id)
+        ).all()
+        attendances = [
+            PendingAttendance(
+                attendance_id=attendance.id,
+                child_id=child.id,
+                child_name=child.full_name,
+                family_id=child.family_id,
+                service_id=session.service_id,
+                service_name=previous[session.service_id].name,
+                service_starts_at=previous[session.service_id].starts_at,
+                session_id=session.id,
+                room_name=room_name,
+                checked_in_at=attendance.checked_in_at,
+            )
+            for attendance, child, session, room_name in rows
+        ]
+
+        occupied_families = {(item.service_id, item.family_id) for item in attendances}
+        pager_rows = self._session.execute(
+            select(PagerAssignmentModel, PagerModel.code)
+            .select_from(PagerAssignmentModel)
+            .join(PagerModel, PagerAssignmentModel.pager_id == PagerModel.id)
+            .where(
+                PagerAssignmentModel.service_id.in_(previous),
+                PagerAssignmentModel.released_at.is_(None),
+            )
+            .order_by(PagerModel.code)
+        ).all()
+        pager_assignments = [
+            PendingPagerReturn(
+                assignment_id=assignment.id,
+                pager_id=assignment.pager_id,
+                pager_code=code,
+                family_id=assignment.family_id,
+                service_id=assignment.service_id,
+                service_name=previous[assignment.service_id].name,
+                assigned_at=assignment.assigned_at,
+                can_confirm_return=(assignment.service_id, assignment.family_id)
+                not in occupied_families,
+            )
+            for assignment, code in pager_rows
+        ]
+        return PendingAttendanceReport(
+            attendances=attendances, pager_assignments=pager_assignments
+        )
+
+    def regularize_attendances(
+        self, attendance_ids: list[UUID], user_id: UUID, occurred_at: datetime
+    ) -> None:
+        for attendance_id in attendance_ids:
+            attendance = self._session.get(AttendanceModel, attendance_id)
+            assert attendance is not None
+            attendance.regularized_at = occurred_at
+            attendance.regularized_by_user_id = user_id
+
+    def confirm_pager_return(self, assignment_id: UUID, occurred_at: datetime) -> None:
+        assignment = self._session.get(PagerAssignmentModel, assignment_id)
+        assert assignment is not None
+        assignment.released_at = occurred_at
+
+
+class SqlAlchemyFamilyManagementRepository(SqlAlchemyRegistrationRepository):
+    def get_family(self, family_id: UUID) -> Family | None:
+        return FamilyRepository(self._session).get(family_id)
+
+    def get_children_for_family(self, family_id: UUID) -> list[Child]:
+        return SqlAlchemyGetFamilyDetailsRepository(
+            self._session
+        ).get_children_for_family(family_id)
+
+    def get_guardians_for_family(self, family_id: UUID) -> list[Guardian]:
+        return SqlAlchemyGetFamilyDetailsRepository(
+            self._session
+        ).get_guardians_for_family(family_id)
+
+    def get_child(self, child_id: UUID) -> Child | None:
+        return ChildRepository(self._session).get(child_id)
+
+    def get_guardian(self, guardian_id: UUID) -> Guardian | None:
+        return GuardianRepository(self._session).get(guardian_id)
+
+    def get_child_guardians(self, child_id: UUID) -> list[ChildGuardian]:
+        return SqlAlchemyAddChildGuardianRepository(self._session).get_child_guardians(
+            child_id
+        )
+
+    def get_links_for_family(self, family_id: UUID) -> list[ChildGuardian]:
+        statement = (
+            select(ChildGuardianModel)
+            .join(ChildModel, ChildModel.id == ChildGuardianModel.child_id)
+            .where(ChildModel.family_id == family_id)
+        )
+        return [
+            ChildGuardian(
+                id=model.id,
+                child_id=model.child_id,
+                guardian_id=model.guardian_id,
+                relationship=model.relationship,
+                authorized_pickup=model.authorized_pickup,
+            )
+            for model in self._session.scalars(statement)
+        ]
+
+    def get_link(self, link_id: UUID) -> ChildGuardian | None:
+        self._session.flush()
+        return ChildGuardianRepository(self._session).get(link_id)
+
+    def save_child_guardian(self, link: ChildGuardian) -> None:
+        SqlAlchemyUpdateChildGuardianRepository(self._session).save_child_guardian(link)
+
+    def search_family_ids(self, query: str) -> list[UUID]:
+        statement = select(FamilyModel.id)
+        if query:
+            token = query.lower()
+            matching_children = select(ChildModel.family_id).where(
+                func.lower(ChildModel.full_name).contains(token, autoescape=True)
+            )
+            guardian_match = func.lower(GuardianModel.full_name).contains(
+                token, autoescape=True
+            )
+            digits = "".join(
+                char for char in query if char.isascii() and char.isdigit()
+            )
+            if digits and all(char in "0123456789+()- .\t" for char in query):
+                phone = func.replace(GuardianModel.phone, "+", "")
+                for char in "()- .":
+                    phone = func.replace(phone, char, "")
+                guardian_match = guardian_match | phone.contains(digits)
+            matching_guardians = select(GuardianModel.family_id).where(guardian_match)
+            statement = statement.where(
+                FamilyModel.id.in_(matching_children)
+                | FamilyModel.id.in_(matching_guardians)
+            )
+        return list(self._session.scalars(statement.order_by(FamilyModel.id)))
+
+    def set_child_active(self, child_id: UUID, is_active: bool) -> bool:
+        model = self._session.get(ChildModel, child_id)
+        if model is None:
+            return False
+        model.is_active = is_active
+        return True
+
+    def set_guardian_active(self, guardian_id: UUID, is_active: bool) -> bool:
+        model = self._session.get(GuardianModel, guardian_id)
+        if model is None:
+            return False
+        model.is_active = is_active
+        return True

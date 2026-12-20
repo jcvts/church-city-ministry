@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react'
 import './App.css'
 import CheckIn from './CheckIn'
 import CreateService from './CreateService'
+import FamilyManagement from './FamilyManagement'
 import RecurringServices from './RecurringServices'
 import ServiceSelection, { type Service } from './ServiceSelection'
 import SessionSelection, { type Session } from './SessionSelection'
@@ -23,6 +24,7 @@ function App() {
   const [userRole, setUserRole] = useState<'admin' | 'volunteer' | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [showCreateService, setShowCreateService] = useState(false)
+  const [showFamilies, setShowFamilies] = useState(false)
   const [selectedSession, setSelectedSession] = useState<Session | null>(null)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -83,6 +85,16 @@ function App() {
 
 
 if (accessToken) {
+  if (showFamilies && userRole) {
+    return (
+      <FamilyManagement
+        accessToken={accessToken}
+        userRole={userRole}
+        onBack={() => setShowFamilies(false)}
+      />
+    )
+  }
+
   if (showCreateService && userRole) {
     return (
       <CreateService
@@ -109,6 +121,7 @@ if (accessToken) {
         <CheckIn
           accessToken={accessToken}
           service={selectedService}
+          userRole={userRole ?? 'volunteer'}
           session={selectedSession}
           onBack={() => setSelectedSession(null)}
         />
@@ -130,6 +143,7 @@ if (accessToken) {
       accessToken={accessToken}
       onSelectService={setSelectedService}
       onCreateService={() => setShowCreateService(true)}
+      onOpenFamilies={() => setShowFamilies(true)}
       onOpenSettings={
         userRole === 'admin'
           ? () => setShowSettings(true)
@@ -141,6 +155,7 @@ if (accessToken) {
         setSelectedService(null)
         setShowSettings(false)
         setShowCreateService(false)
+        setShowFamilies(false)
         setUsername('')
         setPassword('')
         setError(null)

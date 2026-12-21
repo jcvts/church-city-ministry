@@ -36,11 +36,15 @@ Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
+Type: files; Name: "{commonprograms}\Church City Kids\Configurar rede.lnk"
+Type: files; Name: "{app}\network-settings.json"
+Type: filesandordirs; Name: "{app}\network-public"
 Type: files; Name: "{commonprograms}\Church City Kids\Church City Kids.lnk"
 Type: files; Name: "{commondesktop}\Church City Kids.lnk"
 Type: dirifempty; Name: "{commonprograms}\Church City Kids"
 
 [Run]
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" network-config --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Configurar acesso por rede privada (opcional)"; Flags: postinstall unchecked skipifsilent runascurrentuser; Check: SetupSucceeded
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" launch --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Abrir Church City Kids"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: SetupSucceeded
 
 [Code]
@@ -223,6 +227,9 @@ begin
   Target := ExpandConstant('{app}\runtime\pythonw.exe');
   CreateShellLink(MenuDir + '\Church City Kids.lnk',
     'Abrir Church City Kids', Target, RuntimeArgs('launch'),
+    ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
+  CreateShellLink(MenuDir + '\Configurar rede.lnk',
+    'Configurar acesso por rede privada', Target, RuntimeArgs('network-launch'),
     ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
   if WizardIsTaskSelected('desktopicon') then
     CreateShellLink(ExpandConstant('{commondesktop}\Church City Kids.lnk'),

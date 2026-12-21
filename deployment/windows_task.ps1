@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('preflight','protect','register','start','stop')]
+    [ValidateSet('preflight','protect','register','start','pause','resume','stop')]
     [string]$Action,
     [Parameter(Mandatory = $true)][string]$AppDir,
     [Parameter(Mandatory = $true)][string]$DataDir,
@@ -136,7 +136,19 @@ switch ($Action) {
             [void]$existing.Run($null)
         }
     }
-    'stop' {
+    'resume' {
+        if ($null -eq $existing) { throw 'Server task not found.' }
+        Assert-Owned $existing
+        if (Test-Path -LiteralPath (Join-Path $DataDir 'stop.request')) {
+            throw 'Pending stop request.'
+        }
+        $existing.Enabled = $true
+        if ($existing.GetInstances(0).Count -eq 0) {
+            [void]$existing.Run($null)
+        }
+    }
+    { $_ -in @('pause','stop') } {
+        if ($Action -eq 'pause' -and $null -eq $existing) { throw 'Server task not found.' }
         if ($null -ne $existing) {
             Assert-Owned $existing
             $existing.Enabled = $false
@@ -149,7 +161,7 @@ switch ($Action) {
                 }
                 Start-Sleep -Milliseconds 250
             }
-            $folder.DeleteTask($taskName, 0)
+            if ($Action -eq 'stop') { $folder.DeleteTask($taskName, 0) }
             Remove-Item -LiteralPath $stop -Force
         }
     }

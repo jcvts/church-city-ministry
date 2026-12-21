@@ -183,9 +183,10 @@ def build() -> Path:
         copy_frontend_licenses(frontend, licenses / "frontend")
 
         (bundle / "tools").mkdir()
-        for filename in ("local.cmd", "windows_runtime.py", "windows_task.ps1"):
+        for filename in ("local.cmd", "windows_runtime.py", "windows_task.ps1", "windows_lan.ps1"):
             shutil.copy2(source / "deployment" / filename, bundle / "tools" / filename)
         shutil.copy2(source / "deployment" / "README.md", bundle / "README.md")
+        shutil.copy2(source / "deployment" / "INSTALLER.md", bundle / "INSTALLER.md")
         metadata.update({
             "release_kind": "internal-test-staging",
             "python_embed_sha256": PYTHON_EMBED_SHA256,
@@ -198,6 +199,11 @@ def build() -> Path:
             json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
         )
 
+        print("Testing TLS identity and LAN boundary in the private runtime...", flush=True)
+        run(
+            str(private_python), "-B", str(backend / "tests" / "test_production_network.py"),
+            cwd=temporary, timeout=60,
+        )
         print("Testing the isolated staging package...", flush=True)
         run(
             sys.executable, str(source / "deployment" / "smoke_windows.py"),

@@ -23,7 +23,7 @@ Não é necessário instalar Python, Node, Git nem Inno Setup no computador de d
    caracteres e confirmação. Não existe senha padrão. A senha segue por stdin
    ao bootstrap da aplicação; não é passada como argumento nem registrada no log.
 4. Após o servidor ficar pronto, abrir a interface e entrar com as credenciais.
-   O servidor fica em 127.0.0.1:8000; não é aberto no firewall.
+   Por padrão, o servidor fica em 127.0.0.1:8000; não é aberto no firewall.
 5. Se não for possível inicializar, o instalador mostra erro e não abre o
    navegador. Nenhum banco existente é apagado. Em caso de instalação incompleta,
    preservar os dados e solicitar suporte antes de repetir.
@@ -49,7 +49,7 @@ demonstração do ZIP continua independente, com dados em
 %LocalAppData%\ChurchCityKids\Demo; configuração guiada desse modo e dados
 fictícios pertencem a I-U05. A escolha de modo no mesmo assistente ainda não
 está implementada. Atualização controlada/restauração pertencem a I-U04/P-U05;
-acesso de outros computadores, HTTPS e firewall pertencem a P-U04.
+acesso de outros computadores, HTTPS e firewall são apresentados abaixo.
 
 O teste do runner usa credenciais aleatórias sintéticas por stdin, verifica
 preservação do administrador, tarefa, login e desinstalação. Ainda é necessário
@@ -57,3 +57,41 @@ testar interação com o diálogo de senha, usuário Windows comum, reinício do
 computador, reinício após falha e instalação em Windows limpo sem ambiente de
 desenvolvimento. Não desativar o SmartScreen ou outras proteções para instalar;
 a distribuição ampla depende da homologação e decisão sobre assinatura.
+
+## Acesso opcional pela rede privada (P-U04)
+
+O modo padrão continua sendo **somente neste computador**, em
+`http://127.0.0.1:8000/`. Nenhum dispositivo externo recebe acesso por HTTP.
+
+1. Conecte o computador central a uma rede confiável da igreja, configurada
+   como **Privada** no Windows. Não use redes públicas/de convidados.
+2. Na última tela do instalador, marque a opção de configurar rede, ou use
+   **Church City Kids > Configurar rede** no menu Iniciar. Autorize o UAC.
+3. Confirme o endereço e a sub-rede apresentados. O servidor reinicia e passa
+   a usar somente HTTPS na porta TCP 8443, vinculada ao IPv4 selecionado.
+   O firewall deve estar ativo; não há alteração de perfil nem abertura pública.
+4. Guarde o endereço exibido e o certificado público da instalação
+   (`ChurchCityKids-CA.cer`, na pasta que será aberta). Confira a impressão
+   SHA-256 em um canal confiável. Apenas o administrador deve instalar esse
+   certificado raiz em dispositivos autorizados. No Windows, instale-o no
+   repositório Autoridades de Certificação Raiz Confiáveis; no iOS/Android,
+   siga os passos de confiança de certificados da versão do sistema.
+   Não ignore erros de certificado. Nunca distribua arquivos de
+   `ProgramData\ChurchCityKids\tls` (chaves privadas).
+5. Abra o mesmo endereço HTTPS em cada dispositivo da rede. Todos usam
+   o banco central e suas contas normais. Reserve o IPv4 no DHCP do roteador.
+   Não encaminhe portas no roteador nem publique o endereço na internet.
+6. Para desativar o acesso, use o mesmo atalho e escolha Não. O endereço
+   local volta a funcionar. Alterações de modo devem ocorrer fora do culto.
+
+O certificado de servidor é válido por 365 dias e é renovado ao
+reconfigurar quando faltarem até sete dias, ou quando IP/rede/adaptador mudar.
+Nessa situação há uma nova raiz: valide o novo certificado e substitua a
+confiança anterior nos dispositivos. Remova manualmente os certificados
+raiz antigos ao desativar ou desinstalar, se não forem mais usados.
+A raiz privada usada para assinar não é gravada no disco. A configuração
+e o certificado público ficam na pasta do aplicativo; as chaves ficam na
+pasta de dados protegida. A desinstalação preserva os dados.
+A seleção de rede não depende de internet, DNS externo ou serviços em nuvem.
+O cenário de conexão de um segundo dispositivo físico deve ser validado
+antes de utilizar o modo de rede com crianças ou dados reais.

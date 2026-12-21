@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import json
+import ssl
+import http.client
 import secrets
 import sqlite3
 import subprocess
@@ -87,6 +90,62 @@ def smoke(installer: Path, payload: Path) -> None:
         assert root.find(".//t:BootTrigger", ns) is not None
         assert root.findtext(".//t:UserId", namespaces=ns) == "S-1-5-19"
         assert root.findtext(".//t:MultipleInstancesPolicy", namespaces=ns) == "IgnoreNew"
+        # Do not change the network category of a real or hosted machine
+        # just to make a test pass.
+        installed = [
+            str(app / "runtime" / "python.exe"), "-B",
+            str(app / "tools" / "windows_runtime.py"),
+        ]
+        def network(action, *options, expected=0):
+            run(*installed, action, "--data-dir", str(data), *options, expected=expected)
+
+        network("network-enable", "--address", "203.0.113.4", "--adapter", "invalid", expected=1)
+        available = json.loads(subprocess.check_output(
+            [*installed, "network-list", "--data-dir", str(data)],
+            encoding="utf-8", timeout=45,
+        ))
+        if available:
+            selected = available[0]
+            network("network-enable", "--address", selected["address"],
+                    "--adapter", selected["adapter"])
+            config = json.loads((app / "network-settings.json").read_text())
+            assert config["mode"] == "lan"
+            public = app / "network-public" / config["identity"]
+            context = ssl.create_default_context(cafile=str(public / "ChurchCityKids-CA.pem"))
+
+            def secure_request(path, body=None):
+                connection = http.client.HTTPSConnection(
+                    config["address"], 8443, context=context, timeout=5,
+                )
+                try:
+                    connection.request(
+                        "POST" if body is not None else "GET", path,
+                        None if body is None else json.dumps(body),
+                        {"Content-Type": "application/json"},
+                    )
+                    answer = connection.getresponse()
+                    assert answer.status == 200
+                    return json.loads(answer.read())
+                finally:
+                    connection.close()
+
+            assert secure_request("/health") == {"status": "ok"}
+            assert secure_request("/api/auth/login", {
+                "username": "smoke.admin", "password": password,
+            })["role"] == "admin"
+            try:
+                request(BASE, "/health")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("Local HTTP is still listening in LAN mode.")
+            network("network-disable")
+            assert json_request(BASE, "/health") == {"status": "ok"}
+            assert snapshot(data) == before
+            print("PASS: private HTTPS, same database, return to local.")
+        else:
+            print("SKIP: no private IPv4 adapter; physical LAN acceptance is required.")
+            assert json_request(BASE, "/health") == {"status": "ok"}
         # A second setup must refuse overwriting the installed runtime.
         rerun = subprocess.run([str(installer), *flags], timeout=180)
         assert rerun.returncode != 0

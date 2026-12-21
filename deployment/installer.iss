@@ -280,8 +280,7 @@ begin
   if (CurPageID = wpFinished) and not SetupOK then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Instalação incompleta';
-    WizardForm.FinishedLabel.Caption := FailureMessage +
-      #13#10 + 'Desinstale antes de tentar novamente. Preserve os dados.';
+    WizardForm.FinishedLabel.Caption := FailureMessage + #13#10 + 'Desinstale antes de tentar novamente. Preserve os dados.';
     WizardForm.RunList.Visible := False;
   end;
 end;

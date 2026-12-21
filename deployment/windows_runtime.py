@@ -35,10 +35,18 @@ def task(action: str, data: Path, *, autostart: bool = False) -> None:
     ]
     if autostart:
         command.append("-AutoStart")
-    subprocess.run(
-        command, check=True, timeout=90,
+    result = subprocess.run(
+        command, check=False, timeout=90,
         creationflags=subprocess.CREATE_NO_WINDOW,
+        capture_output=True,
     )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"PowerShell action {action} failed "
+            f"(exit {result.returncode}).\\n"
+            f"STDOUT: {result.stdout.decode(errors='replace')}\\n"
+            f"STDERR: {result.stderr.decode(errors='replace')}"
+        )
 
 
 def port_free() -> None:

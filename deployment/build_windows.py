@@ -183,7 +183,8 @@ def build() -> Path:
         copy_frontend_licenses(frontend, licenses / "frontend")
 
         (bundle / "tools").mkdir()
-        shutil.copy2(source / "deployment" / "local.cmd", bundle / "tools" / "local.cmd")
+        for filename in ("local.cmd", "windows_runtime.py", "windows_task.ps1"):
+            shutil.copy2(source / "deployment" / filename, bundle / "tools" / filename)
         shutil.copy2(source / "deployment" / "README.md", bundle / "README.md")
         metadata.update({
             "release_kind": "internal-test-staging",

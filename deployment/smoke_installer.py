@@ -1,0 +1,102 @@
+"""Disposable Windows CI runner only. Exercise setup, task, login and uninstall."""
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+from smoke_windows import json_request, request
+
+BASE = "http://127.0.0.1:8000"
+
+
+def run(*command: str, input_data: bytes | None = None, expected: int = 0) -> None:
+    result = subprocess.run(command, input=input_data, timeout=180, check=False)
+    if result.returncode != expected:
+        raise RuntimeError(f"Unexpected exit {result.returncode}; expected {expected}.")
+
+
+def snapshot(data: Path) -> tuple[bytes, list]:
+    with closing(sqlite3.connect((data / "church_city_kids.db").as_uri() + "?mode=ro", uri=True)) as conn:
+        users = conn.execute(
+            "SELECT id, username, password_hash, role, is_active FROM users ORDER BY id"
+        ).fetchall()
+    return (data / "jwt_secret.key").read_bytes(), users
+
+
+def smoke(installer: Path, payload: Path) -> None:
+    if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("This smoke must run on a disposable GitHub Windows runner.")
+    data = Path(os.environ["ProgramData"]) / "ChurchCityKids"
+    app = Path(os.environ["ProgramFiles"]) / "ChurchCityKids"
+    if data.exists() or app.exists():
+        raise RuntimeError("Refusing to use any existing installation.")
+    helper = [
+        str(payload / "runtime" / "python.exe"), "-B",
+        str(payload / "tools" / "windows_runtime.py"),
+    ]
+    def runtime(action: str, *, expected: int = 0, input_data: bytes | None = None) -> None:
+        run(*helper, action, "--data-dir", str(data), expected=expected, input_data=input_data)
+
+    runtime("prepare")
+    runtime("inspect", expected=10)
+    password = "Café-" + secrets.token_urlsafe(24)
+    def frame(username: str, secret: str) -> bytes:
+        return ("\n".join(value.encode("utf-16-le").hex() for value in (username, secret)) + "\n").encode("ascii")
+    runtime("bootstrap-stdin", input_data=frame("smoke.admin", password))
+    runtime("inspect")
+    before = snapshot(data)
+    runtime("bootstrap-stdin", input_data=frame("other.admin", "other-password-123"), expected=1)
+    assert snapshot(data) == before
+
+    flags = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
+    uninstaller = app / "unins000.exe"
+    try:
+        run(str(installer), *flags)
+        assert json_request(BASE, "/health") == {"status": "ok"}
+        assert request(BASE, "/")
+        result = json_request(
+            BASE, "/api/auth/login", method="POST",
+            body={"username": "smoke.admin", "password": password},
+        )
+        assert result["role"] == "admin"
+        assert snapshot(data) == before
+        # Task configuration, with no password or data included in output.
+        xml = subprocess.check_output(
+            ["schtasks.exe", "/query", "/tn", "ChurchCityKids-Server", "/xml"]
+        )
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(xml)
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        assert root.find(".//t:BootTrigger", ns) is not None
+        assert root.findtext(".//t:UserId", namespaces=ns) == "S-1-5-19"
+        assert root.findtext(".//t:MultipleInstancesPolicy", namespaces=ns) == "IgnoreNew"
+        # A second setup must refuse overwriting the installed runtime.
+        rerun = subprocess.run([str(installer), *flags], timeout=180)
+        assert rerun.returncode != 0
+        assert snapshot(data) == before
+    finally:
+        if uninstaller.is_file():
+            run(str(uninstaller), *flags)
+    for _ in range(60):
+        if not app.exists():
+            break
+        time.sleep(0.5)
+    assert not app.exists(), "Installed files remained after uninstall."
+    assert snapshot(data) == before, "Uninstall altered persistent credentials."
+    assert subprocess.run(
+        ["schtasks.exe", "/query", "/tn", "ChurchCityKids-Server"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode != 0
+    print("PASS: stdin bootstrap, actual installer, managed server, login, preservation, uninstall.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: smoke_installer.py <setup exe> <extracted payload>")
+    smoke(Path(sys.argv[1]), Path(sys.argv[2]))

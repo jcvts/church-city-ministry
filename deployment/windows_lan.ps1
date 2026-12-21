@@ -7,6 +7,12 @@ param(
     [string]$Adapter = ''
 )
 $ErrorActionPreference = 'Stop'
+trap {
+    [Console]::Error.WriteLine($_.ToString())
+    [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage)
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
+    exit 1
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $exe = Join-Path $AppDir 'runtime\python.exe'
 $allowName = 'ChurchCityKids-LAN-Private-Allow-v1'
@@ -14,23 +20,33 @@ $blockName = 'ChurchCityKids-LAN-Other-Block-v1'
 $group = 'ChurchCityKids-LAN-v1'
 
 function Get-Candidates {
-    $manager = [Activator]::CreateInstance([Type]::GetTypeFromCLSID([Guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B'))
+    # Use native Windows network profiles.
+    $env:PSModulePath = "$PSHOME\Modules;" +
+        "$env:ProgramFiles\WindowsPowerShell\Modules"
+
+    Import-Module NetConnection -ErrorAction Stop
+
     $private = @{}
-    foreach ($connection in $manager.GetNetworkConnections()) {
-        $id = ([Guid]$connection.GetAdapterId()).ToString('D')
-        # Reject any adapter associated with a non-private connection.
-        $category = [int]$connection.GetNetwork().GetCategory()
-        if ($private.ContainsKey($id)) {
-            $private[$id] = $private[$id] -and ($category -eq 1)
+    foreach ($profile in Get-NetConnectionProfile) {
+        $index = [int]$profile.InterfaceIndex
+        $isPrivate = (
+            [string]$profile.NetworkCategory -eq 'Private'
+        )
+        if ($private.ContainsKey($index)) {
+            $private[$index] = (
+                $private[$index] -and $isPrivate
+            )
         } else {
-            $private[$id] = ($category -eq 1)
+            $private[$index] = $isPrivate
         }
     }
     foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if ($nic.OperationalStatus -ne 'Up' -or
             $nic.NetworkInterfaceType -notin @('Ethernet','Wireless80211')) { continue }
         $id = ([Guid]$nic.Id).ToString('D')
-        if (-not $private[$id]) { continue }
+        $ipv4 = $nic.GetIPProperties().GetIPv4Properties()
+        if ($null -eq $ipv4) { continue }
+        if (-not $private[[int]$ipv4.Index]) { continue }
         foreach ($entry in $nic.GetIPProperties().UnicastAddresses) {
             if ($entry.Address.AddressFamily -ne 'InterNetwork') { continue }
             if ($null -eq $entry.IPv4Mask) { continue }

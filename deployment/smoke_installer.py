@@ -68,10 +68,21 @@ def smoke(installer: Path, payload: Path) -> None:
         assert snapshot(data) == before
         # Task configuration, with no password or data included in output.
         xml = subprocess.check_output(
-            ["schtasks.exe", "/query", "/tn", "ChurchCityKids-Server", "/xml"]
+            [
+                str(Path(os.environ["SystemRoot"]) /
+                    "System32/WindowsPowerShell/v1.0/powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; "
+                "[Console]::OutputEncoding = "
+                "[System.Text.UTF8Encoding]::new($false); "
+                "$service = New-Object -ComObject 'Schedule.Service'; "
+                "$service.Connect(); "
+                "$service.GetFolder('\\').GetTask('ChurchCityKids-Server').Xml"
+            ],
+            encoding="utf-8",
         )
         import xml.etree.ElementTree as ET
-        root = ET.fromstring(xml)
+        root = ET.fromstring(xml.lstrip("\\ufeff").strip())
         ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
         assert root.find(".//t:BootTrigger", ns) is not None
         assert root.findtext(".//t:UserId", namespaces=ns) == "S-1-5-19"

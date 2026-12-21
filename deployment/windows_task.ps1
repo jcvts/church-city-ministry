@@ -78,13 +78,13 @@ function Protect-Data {
     Assert-NoReparse $root
     if (-not $root.PSIsContainer) { throw 'Data path is not a directory.' }
     # Protect before any database creation; reject junctions before traversing.
-    Set-Acl -LiteralPath $root.FullName -AclObject (New-DataAcl $true)
+    $root.SetAccessControl((New-DataAcl $true))
     $queue = New-Object 'System.Collections.Generic.Queue[string]'
     $queue.Enqueue($root.FullName)
     while ($queue.Count -gt 0) {
         foreach ($item in Get-ChildItem -LiteralPath ($queue.Dequeue()) -Force) {
             Assert-NoReparse $item
-            Set-Acl -LiteralPath $item.FullName -AclObject (New-DataAcl $item.PSIsContainer)
+            $item.SetAccessControl((New-DataAcl $item.PSIsContainer))
             if ($item.PSIsContainer) { $queue.Enqueue($item.FullName) }
         }
     }

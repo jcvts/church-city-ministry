@@ -48,8 +48,8 @@ O assistente EXE nesta etapa é para instalação local por máquina. O modo
 demonstração do ZIP continua independente, com dados em
 %LocalAppData%\ChurchCityKids\Demo; configuração guiada desse modo e dados
 fictícios pertencem a I-U05. A escolha de modo no mesmo assistente ainda não
-está implementada. Atualização controlada/restauração pertencem a I-U04/P-U05;
-acesso de outros computadores, HTTPS e firewall são apresentados abaixo.
+está implementada. A atualização controlada pertence a I-U04/P-U05B;
+o acesso de outros computadores, HTTPS, firewall e backups são apresentados abaixo.
 
 O teste do runner usa credenciais aleatórias sintéticas por stdin, verifica
 preservação do administrador, tarefa, login e desinstalação. Ainda é necessário
@@ -95,3 +95,47 @@ pasta de dados protegida. A desinstalação preserva os dados.
 A seleção de rede não depende de internet, DNS externo ou serviços em nuvem.
 O cenário de conexão de um segundo dispositivo físico deve ser validado
 antes de utilizar o modo de rede com crianças ou dados reais.
+
+## Backup e restauração (P-U05A)
+
+Use **Church City Kids > Backup e restauracao** no menu
+Iniciar do computador central. A ferramenta exige autorização de administrador
+do Windows; não há endpoint de backup acessível pela rede.
+
+- **Criar backup local agora:** cria uma cópia consistente do SQLite, sem
+  interromper o atendimento. Inclui usuários, famílias, fotos, presenças,
+  configurações do ministério e demais dados do banco. O backup automático
+  existente continua verificando a idade das cópias a cada minuto, com meta de
+  cinco minutos e retenção de até 1000 cópias válidas. Cópias manuais e de
+  segurança são mantidas separadamente, sem expiração automática. Monitore o
+  espaço em disco.
+- **Exportar backup criptografado:** escolha um arquivo novo com extensão
+  .cckb, inclusive em pendrive. Use uma senha própria, forte, com 12 a 256
+  caracteres, e guarde-a em lugar seguro separado da cópia. A autenticação
+  criptográfica detecta senha incorreta e alterações no arquivo. Não há
+  mecanismo de recuperação de senha. O limite de exportação é 8 GiB.
+  O arquivo não inclui chaves JWT, TLS, logs ou configuração de rede do host.
+  Mantenha também uma cópia em dispositivo físico separado e protegido.
+- **Restaurar backup:** fora do culto, selecione uma cópia local .db na pasta
+  de backups protegida ou uma cópia externa .cckb. Informe a senha quando
+  solicitada e confirme expressamente a substituição. A ferramenta valida o
+  arquivo, a revisão do banco e a existência de um administrador ativo antes
+  de parar o serviço. Cria uma cópia de segurança do banco atual, substitui a
+  base e reinicia o servidor. Os dados mais recentes serão substituídos pelos
+  dados da cópia; as credenciais válidas serão as da época do backup.
+  Todas as sessões de login anteriores são invalidadas. A rede e os
+  certificados locais não são alterados. Uma revisão de esquema diferente é
+  recusada; não há migração automática de backups nesta etapa.
+- Se a inicialização após a troca falhar, a ferramenta tenta recuperar a
+  cópia de segurança anterior. Se a recuperação não for possível, mantém o
+  servidor parado e solicita suporte. Em caso de interrupção elétrica
+  durante a operação, preserve os arquivos de segurança e não tente
+  reiniciar antes de revisar o estado da instalação.
+
+As cópias locais não são criptografadas pelo aplicativo, mas ficam na pasta
+NTFS protegida de dados. Proteja fisicamente o computador e utilize a
+criptografia de disco do Windows quando disponível. Não envie backups com
+dados reais por mensagens ou e-mail. A ferramenta não sobrescreve exportações
+existentes. A homologação do diálogo gráfico, da restauração e de um backup
+em pendrive de um computador físico Windows ainda é necessária; use dados
+fictícios até concluí-la.

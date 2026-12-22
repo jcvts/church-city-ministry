@@ -2,8 +2,23 @@ import os
 import re
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
+
+
+def copy_snapshot(source: sqlite3.Connection, destination: sqlite3.Connection) -> None:
+    # Avoid a permanently blocked backup preventing a graceful server stop.
+    deadline = monotonic() + 35
+
+    def progress(status: int, remaining: int, total: int) -> None:
+        if status != sqlite3.SQLITE_DONE and monotonic() >= deadline:
+            raise sqlite3.OperationalError("Database backup timed out")
+
+    source.backup(destination, pages=256, progress=progress, sleep=0.1)
+    if destination.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+        raise sqlite3.DatabaseError("Snapshot could not be made standalone")
 
 
 def backup_sqlite_database(source_path: Path, backup_path: Path) -> None:
@@ -24,9 +39,11 @@ def backup_sqlite_database(source_path: Path, backup_path: Path) -> None:
     temporary_path = Path(temporary_name)
 
     try:
-        with sqlite3.connect(source_path) as source:
-            with sqlite3.connect(temporary_path) as destination:
-                source.backup(destination)
+        with closing(
+            sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as source:
+            with closing(sqlite3.connect(temporary_path)) as destination:
+                copy_snapshot(source, destination)
 
                 integrity = destination.execute("PRAGMA integrity_check").fetchone()
 
@@ -59,9 +76,11 @@ def restore_sqlite_database(backup_path: Path, restore_path: Path) -> None:
     temporary_path = Path(temporary_name)
 
     try:
-        with sqlite3.connect(backup_path) as source:
-            with sqlite3.connect(temporary_path) as destination:
-                source.backup(destination)
+        with closing(
+            sqlite3.connect(backup_path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as source:
+            with closing(sqlite3.connect(temporary_path)) as destination:
+                copy_snapshot(source, destination)
 
                 integrity = destination.execute("PRAGMA integrity_check").fetchone()
 
@@ -70,10 +89,7 @@ def restore_sqlite_database(backup_path: Path, restore_path: Path) -> None:
                         "Restored database failed integrity check"
                     )
 
-        if restore_path.exists():
-            raise FileExistsError(f"Restore destination already exists: {restore_path}")
-
-        temporary_path.rename(restore_path)
+        os.link(temporary_path, restore_path)
 
     finally:
         temporary_path.unlink(missing_ok=True)
@@ -139,8 +155,8 @@ def prune_old_backups(
             continue
 
         try:
-            with sqlite3.connect(
-                f"file:{path.resolve().as_posix()}?mode=ro", uri=True
+            with closing(
+                sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
             ) as connection:
                 integrity = connection.execute("PRAGMA integrity_check").fetchone()
 

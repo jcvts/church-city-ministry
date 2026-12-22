@@ -36,6 +36,7 @@ Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
+Type: files; Name: "{commonprograms}\Church City Kids\Backup e restauracao.lnk"
 Type: files; Name: "{commonprograms}\Church City Kids\Configurar rede.lnk"
 Type: files; Name: "{app}\network-settings.json"
 Type: filesandordirs; Name: "{app}\network-public"
@@ -230,6 +231,9 @@ begin
     ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
   CreateShellLink(MenuDir + '\Configurar rede.lnk',
     'Configurar acesso por rede privada', Target, RuntimeArgs('network-launch'),
+    ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
+  CreateShellLink(MenuDir + '\Backup e restauracao.lnk',
+    'Criar, exportar e restaurar backups', Target, RuntimeArgs('backup-launch'),
     ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
   if WizardIsTaskSelected('desktopicon') then
     CreateShellLink(ExpandConstant('{commondesktop}\Church City Kids.lnk'),

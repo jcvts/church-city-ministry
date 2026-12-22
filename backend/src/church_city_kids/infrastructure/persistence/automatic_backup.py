@@ -2,6 +2,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
@@ -79,9 +80,10 @@ class AutomaticBackupManager:
                 continue
 
             try:
-                with sqlite3.connect(
-                    f"file:{backup_path.resolve().as_posix()}?mode=ro",
-                    uri=True,
+                with closing(
+                    sqlite3.connect(
+                        backup_path.resolve().as_uri() + "?mode=ro", uri=True
+                    )
                 ) as connection:
                     integrity = connection.execute("PRAGMA integrity_check").fetchone()
 

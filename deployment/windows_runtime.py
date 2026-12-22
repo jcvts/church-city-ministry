@@ -1,22 +1,24 @@
 """Installed Windows runtime. Never accept a password in argv or the environment."""
+
 from __future__ import annotations
 
 import argparse
-import http.client
 import hashlib
+import http.client
 import ipaddress
-import ssl
 import json
 import logging
 import logging.handlers
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,15 +35,26 @@ def task(action: str, data: Path, *, autostart: bool = False) -> None:
         "System32/WindowsPowerShell/v1.0/powershell.exe"
     )
     command = [
-        str(powershell), "-NoProfile", "-NonInteractive",
-        "-ExecutionPolicy", "Bypass", "-File",
+        str(powershell),
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
         str(ROOT / "tools" / "windows_task.ps1"),
-        "-Action", action, "-AppDir", str(ROOT), "-DataDir", str(data),
+        "-Action",
+        action,
+        "-AppDir",
+        str(ROOT),
+        "-DataDir",
+        str(data),
     ]
     if autostart:
         command.append("-AutoStart")
     result = subprocess.run(
-        command, check=False, timeout=90,
+        command,
+        check=False,
+        timeout=90,
         creationflags=subprocess.CREATE_NO_WINDOW,
         capture_output=True,
     )
@@ -63,8 +76,12 @@ def port_free(host: str = "127.0.0.1", port: int = PORT) -> None:
 def healthy(settings=None) -> bool:
     if settings is not None and settings.mode == "lan":
         from church_city_kids.production_network import client_context
+
         conn = http.client.HTTPSConnection(
-            settings.host, settings.port, context=client_context(ROOT, settings), timeout=2,
+            settings.host,
+            settings.port,
+            context=client_context(ROOT, settings),
+            timeout=2,
         )
     else:
         conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=1)
@@ -101,7 +118,9 @@ def decode_line(stream) -> str:
 
 def bootstrap(data: Path) -> None:
     from church_city_kids.production import (
-        admin_state, bootstrap_initial_admin, configure_database,
+        admin_state,
+        bootstrap_initial_admin,
+        configure_database,
     )
 
     username = decode_line(sys.stdin.buffer)
@@ -133,12 +152,14 @@ def serve(data: Path) -> None:
             logs = data / "logs"
             logs.mkdir(exist_ok=True)
             handler = logging.handlers.RotatingFileHandler(
-                logs / "server.log", maxBytes=2_000_000, backupCount=3,
+                logs / "server.log",
+                maxBytes=2_000_000,
+                backupCount=3,
                 encoding="utf-8",
             )
-            handler.setFormatter(logging.Formatter(
-                "%(asctime)s %(levelname)s %(name)s: %(message)s"
-            ))
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+            )
             logging.basicConfig(level=logging.INFO, handlers=[handler])
             frontend = require_ready(data, INI, FRONTEND)
             from church_city_kids.api.main import app
@@ -156,13 +177,22 @@ def serve(data: Path) -> None:
                     "ssl_version": ssl.PROTOCOL_TLS_SERVER,
                 }
 
-            server = uvicorn.Server(uvicorn.Config(
-                application, host=settings.host,
-                port=settings.port, workers=1, reload=False, proxy_headers=False,
-                lifespan="on", access_log=False, log_config=None,
-                headers=[("X-ChurchCityKids-Instance", MARKER)],
-                timeout_graceful_shutdown=25, **tls,
-            ))
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    application,
+                    host=settings.host,
+                    port=settings.port,
+                    workers=1,
+                    reload=False,
+                    proxy_headers=False,
+                    lifespan="on",
+                    access_log=False,
+                    log_config=None,
+                    headers=[("X-ChurchCityKids-Instance", MARKER)],
+                    timeout_graceful_shutdown=25,
+                    **tls,
+                )
+            )
             done = threading.Event()
 
             def watch() -> None:
@@ -175,7 +205,9 @@ def serve(data: Path) -> None:
                         try:
                             lan_call("check", settings, timeout=8)
                         except Exception:
-                            logging.exception("Private network check failed; stopping HTTPS.")
+                            logging.exception(
+                                "Private network check failed; stopping HTTPS."
+                            )
                             server.should_exit = True
                             return
                         next_check = time.monotonic() + 15
@@ -199,18 +231,34 @@ def lan_call(action, settings=None, *, timeout=30):
         "System32/WindowsPowerShell/v1.0/powershell.exe"
     )
     command = [
-        str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
-        "Bypass", "-File", str(ROOT / "tools" / "windows_lan.ps1"),
-        "-Action", action, "-AppDir", str(ROOT),
+        str(powershell),
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(ROOT / "tools" / "windows_lan.ps1"),
+        "-Action",
+        action,
+        "-AppDir",
+        str(ROOT),
     ]
     if settings is not None:
         command += [
-            "-Address", settings.address, "-Network", settings.network,
-            "-Mask", str(ipaddress.IPv4Network(settings.network).netmask),
-            "-Adapter", settings.adapter,
+            "-Address",
+            settings.address,
+            "-Network",
+            settings.network,
+            "-Mask",
+            str(ipaddress.IPv4Network(settings.network).netmask),
+            "-Adapter",
+            settings.adapter,
         ]
     result = subprocess.run(
-        command, capture_output=True, check=False, timeout=timeout,
+        command,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if result.returncode != 0:
@@ -223,13 +271,16 @@ def lan_call(action, settings=None, *, timeout=30):
 
 def candidates():
     from church_city_kids.production_network import validate_network
+
     entries = json.loads(lan_call("list"))
     result = []
     for entry in entries:
         try:
-            network = str(ipaddress.IPv4Network(
-                f"{entry['address']}/{entry['mask']}", strict=False
-            ))
+            network = str(
+                ipaddress.IPv4Network(
+                    f"{entry['address']}/{entry['mask']}", strict=False
+                )
+            )
             validate_network(entry["address"], network)
         except (KeyError, ValueError):
             continue
@@ -239,28 +290,50 @@ def candidates():
 
 def require_admin(data):
     import ctypes
+
     expected = Path(os.environ["ProgramData"]) / "ChurchCityKids"
     if not ctypes.windll.shell32.IsUserAnAdmin() or data != expected:
-        raise RuntimeError("Configuração exige autorização do administrador do Windows.")
+        raise RuntimeError(
+            "Configuração exige autorização do administrador do Windows."
+        )
 
 
-def apply_network(data, candidate=None):
+@contextmanager
+def file_lock(path):
     import msvcrt
-    require_admin(data)
-    with (data / "network-config.lock").open("a+b") as lock:
+
+    with path.open("a+b") as lock:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         try:
-            return change_network(data, candidate)
+            yield
         finally:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+@contextmanager
+def maintenance_lock(data):
+    require_admin(data)
+    # Serialize network reconfiguration, backup/restore and uninstall.
+    with file_lock(data / "network-config.lock"):
+        yield
+
+
+def apply_network(data, candidate=None):
+    with maintenance_lock(data):
+        return change_network(data, candidate)
+
+
 def change_network(data, candidate):
     from church_city_kids.production_network import (
-        NetworkSettings, identity_valid, issue_identity, load_settings, save_settings,
+        NetworkSettings,
+        identity_valid,
+        issue_identity,
+        load_settings,
+        save_settings,
     )
+
     require_admin(data)
     old = load_settings(ROOT)
     if candidate is None:
@@ -269,11 +342,16 @@ def change_network(data, candidate):
         if candidate not in candidates():
             raise RuntimeError("Rede selecionada não está mais disponível.")
         new = NetworkSettings(
-            mode="lan", address=candidate["address"], network=candidate["network"],
-            adapter=candidate["adapter"], identity=uuid4().hex,
+            mode="lan",
+            address=candidate["address"],
+            network=candidate["network"],
+            adapter=candidate["adapter"],
+            identity=uuid4().hex,
         )
         if (old.address, old.network, old.adapter) == (
-            new.address, new.network, new.adapter
+            new.address,
+            new.network,
+            new.adapter,
         ) and identity_valid(data, ROOT, old):
             new = replace(new, identity=old.identity)
         else:
@@ -311,22 +389,31 @@ def change_network(data, candidate):
                 "Não foi possível restaurar o modo anterior. "
                 "Solicite suporte antes de retomar o servidor."
             ) from rollback
-        raise RuntimeError("Alteração cancelada; modo anterior restaurado.") from original
+        raise RuntimeError(
+            "Alteração cancelada; modo anterior restaurado."
+        ) from original
     return new
 
 
 def message(text, flags=0):
     import ctypes
-    return ctypes.windll.user32.MessageBoxW(None, text, "Church City Kids — Rede", flags)
+
+    return ctypes.windll.user32.MessageBoxW(
+        None, text, "Church City Kids — Rede", flags
+    )
 
 
 def network_config(data):
     from church_city_kids.production_network import load_settings
+
     require_admin(data)
     logs = data / "logs"
     logs.mkdir(exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(
-        logs / "network-config.log", maxBytes=500_000, backupCount=2, encoding="utf-8",
+        logs / "network-config.log",
+        maxBytes=500_000,
+        backupCount=2,
+        encoding="utf-8",
     )
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     current = load_settings(ROOT)
@@ -334,7 +421,8 @@ def network_config(data):
         f"Modo atual: {current.url}\n\n"
         "Sim: configurar acesso por rede privada (HTTPS).\n"
         "Não: usar somente este computador (modo local).\n"
-        "Cancelar: manter como está.", 0x23,
+        "Cancelar: manter como está.",
+        0x23,
     )
     if choice == 2:
         return
@@ -342,7 +430,13 @@ def network_config(data):
         if current.mode == "local":
             message("O sistema já está no modo local.")
             return
-        if message("Voltar ao modo local? Os outros dispositivos serão desconectados.", 0x24) == 6:
+        if (
+            message(
+                "Voltar ao modo local? Os outros dispositivos serão desconectados.",
+                0x24,
+            )
+            == 6
+        ):
             apply_network(data)
             message("Modo local ativo: " + BASE)
         return
@@ -350,7 +444,8 @@ def network_config(data):
     if not entries:
         message(
             "Nenhuma rede privada IPv4 compatível foi encontrada. "
-            "Conecte o computador à rede privada da igreja e tente novamente.", 0x30,
+            "Conecte o computador à rede privada da igreja e tente novamente.",
+            0x30,
         )
         return
     for entry in entries:
@@ -360,14 +455,17 @@ def network_config(data):
             f"Rede autorizada: {entry['network']}\n\n"
             "Use apenas uma rede confiável da igreja. "
             "O servidor será reiniciado; faça isso fora do culto.\n"
-            "Sim: confirmar; Não: próxima rede; Cancelar: sair.", 0x23,
+            "Sim: confirmar; Não: próxima rede; Cancelar: sair.",
+            0x23,
         )
         if answer == 2:
             return
         if answer == 6:
             settings = apply_network(data, entry)
             public = settings.public_dir(ROOT)
-            fingerprint = hashlib.sha256((public / "ChurchCityKids-CA.cer").read_bytes()).hexdigest()
+            fingerprint = hashlib.sha256(
+                (public / "ChurchCityKids-CA.cer").read_bytes()
+            ).hexdigest()
             message(
                 "Rede ativa: " + settings.url + "\n\n"
                 "Em cada dispositivo autorizado, o administrador deve instalar "
@@ -380,40 +478,186 @@ def network_config(data):
             return
 
 
-def elevate_network(data):
+def elevate_action(data, action):
     import ctypes
-    args = subprocess.list2cmdline([
-        "-B", str(Path(__file__).resolve()), "network-config", "--data-dir", str(data)
-    ])
+
+    args = subprocess.list2cmdline(
+        ["-B", str(Path(__file__).resolve()), action, "--data-dir", str(data)]
+    )
     execute = ctypes.windll.shell32.ShellExecuteW
     execute.restype = ctypes.c_ssize_t
     result = execute(
         None, "runas", str(ROOT / "runtime" / "pythonw.exe"), args, str(ROOT), 1
     )
     if result <= 32 and result != 5:
-        raise RuntimeError("Não foi possível abrir a configuração de rede.")
+        raise RuntimeError("Não foi possível abrir a ferramenta administrativa.")
+
+
+def validate_production_backup(path):
+    from church_city_kids.production import admin_state, require_current_schema
+    from church_city_kids.production_backup import validate_snapshot
+
+    validate_snapshot(path)
+    require_current_schema(path, INI)
+    if not admin_state(path)[1]:
+        raise ValueError("O backup não possui um administrador ativo.")
+
+
+def backup_operation(data, action, path=None, password=None):
+    from church_city_kids.production import configure_database, require_key
+    from church_city_kids.production_backup import (
+        encrypt_backup,
+        manual_backup,
+    )
+
+    with maintenance_lock(data):
+        database = configure_database(data)
+        require_key(database)
+        if action == "backup-create":
+            return manual_backup(database, validate_production_backup)
+        if path is None:
+            raise ValueError("Selecione um arquivo de backup.")
+        if action == "backup-export":
+            if password is None:
+                raise ValueError("Informe a senha do backup.")
+            # Create a consistent SQLite snapshot while the service is running.
+            snapshot = manual_backup(database, validate_production_backup)
+            encrypt_backup(snapshot, path, password)
+            return path
+        if action == "backup-restore":
+            return restore_backup(data, database, path, password)
+        raise ValueError("Invalid backup operation.")
+
+
+def restore_backup(data, database, source, password):
+    from church_city_kids.production import KEY_NAME
+    from church_city_kids.production_backup import (
+        recover_offline,
+        replace_offline,
+        rotate_session_key,
+        safety_backup,
+        verified_restore_source,
+    )
+    from church_city_kids.production_network import load_settings
+
+    settings = load_settings(ROOT)
+
+    # Validate the candidate before interrupting the ministry.
+    with verified_restore_source(
+        database, source, password, validate_production_backup
+    ) as candidate:
+        task("pause", data)
+        checkpoint = None
+        replaced = False
+        try:
+            with file_lock(data / "server.lock"):
+                checkpoint = safety_backup(database, validate_production_backup)
+                # Existing sessions must not silently survive restored accounts.
+                rotate_session_key(data / KEY_NAME)
+                replace_offline(database, candidate)
+                replaced = True
+                # An NTFS rename preserves the staged file ACL, not necessarily
+                # the destination ACL. Restore LocalService access before launch.
+                task("protect-live", data)
+            task("resume", data)
+            wait_healthy(settings=settings)
+        except Exception:
+            logging.exception(
+                "Restoration failed; attempting to resume previous database."
+            )
+            try:
+                task("pause", data)
+                with file_lock(data / "server.lock"):
+                    if replaced:
+                        recover_offline(
+                            database, checkpoint, validate_production_backup
+                        )
+                    task("protect-live", data)
+                task("resume", data)
+                wait_healthy(settings=settings)
+            except Exception:
+                logging.exception(
+                    "Restoration recovery failed; keeping server stopped."
+                )
+                try:
+                    task("pause", data)
+                except Exception:
+                    logging.exception("Could not confirm server stop.")
+                raise RuntimeError(
+                    "Falha na recuperação. Não inicie o sistema; solicite suporte. "
+                    "Os backups de segurança foram preservados."
+                ) from None
+            raise RuntimeError(
+                "Restauração cancelada; banco anterior recuperado. Entre novamente."
+            ) from None
+        return checkpoint
+
+
+def backup_ui(data):
+    require_admin(data)
+    powershell = Path(os.environ["SystemRoot"]) / (
+        "System32/WindowsPowerShell/v1.0/powershell.exe"
+    )
+    subprocess.run(
+        [
+            str(powershell),
+            "-NoProfile",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ROOT / "tools" / "windows_backup.ps1"),
+            "-AppDir",
+            str(ROOT),
+            "-DataDir",
+            str(data),
+        ],
+        check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
 
 
 def show_error() -> None:
     import ctypes
 
     ctypes.windll.user32.MessageBoxW(
-        None, "Não foi possível iniciar o sistema. Solicite ajuda ao administrador.",
-        "Church City Kids", 0x10,
+        None,
+        "Não foi possível iniciar o sistema. Solicite ajuda ao administrador.",
+        "Church City Kids",
+        0x10,
     )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=(
-        "prepare", "inspect", "bootstrap-stdin", "configure-task",
-        "serve-managed", "stop-task", "launch", "network-list",
-        "network-enable", "network-disable", "network-config", "network-launch",
-    ))
+    parser.add_argument(
+        "action",
+        choices=(
+            "prepare",
+            "inspect",
+            "bootstrap-stdin",
+            "configure-task",
+            "serve-managed",
+            "stop-task",
+            "launch",
+            "network-list",
+            "network-enable",
+            "network-disable",
+            "network-config",
+            "network-launch",
+            "backup-launch",
+            "backup-ui",
+            "backup-create",
+            "backup-export",
+            "backup-restore",
+        ),
+    )
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--autostart", action="store_true")
     parser.add_argument("--address")
     parser.add_argument("--adapter")
+    parser.add_argument("--backup-file", type=Path)
+    parser.add_argument("--confirmed", action="store_true")
     args = parser.parse_args()
     data = args.data_dir.absolute()
     try:
@@ -423,11 +667,16 @@ def main() -> int:
             port_free()
             task("protect", data)
             from church_city_kids.production import prepare_database
+
             prepare_database(data, INI)
         elif args.action == "inspect":
             from church_city_kids.production import (
-                admin_state, configure_database, require_current_schema, require_key,
+                admin_state,
+                configure_database,
+                require_current_schema,
+                require_key,
             )
+
             db = configure_database(data)
             require_current_schema(db, INI)
             require_key(db)
@@ -437,6 +686,7 @@ def main() -> int:
             bootstrap(data)
         elif args.action == "configure-task":
             from church_city_kids.production import require_ready
+
             require_ready(data, INI, FRONTEND)
             task("preflight", data)
             port_free()
@@ -451,17 +701,27 @@ def main() -> int:
         elif args.action == "serve-managed":
             serve(data)
         elif args.action == "stop-task":
-            task("stop", data)
-            from church_city_kids.production_network import load_settings
-            if load_settings(ROOT).identity or (ROOT / "network-public").exists():
-                lan_call("remove")
+            # An incomplete installation may have no data directory yet.
+            if data.is_dir():
+                with maintenance_lock(data):
+                    task("stop", data)
+                    from church_city_kids.production_network import load_settings
+
+                    if (
+                        load_settings(ROOT).identity
+                        or (ROOT / "network-public").exists()
+                    ):
+                        lan_call("remove")
+            else:
+                task("stop", data)
         elif args.action == "network-list":
             require_admin(data)
             print(json.dumps(candidates()))
         elif args.action == "network-enable":
             require_admin(data)
             matches = [
-                entry for entry in candidates()
+                entry
+                for entry in candidates()
                 if entry["address"] == args.address and entry["adapter"] == args.adapter
             ]
             if len(matches) != 1:
@@ -472,11 +732,31 @@ def main() -> int:
         elif args.action == "network-config":
             network_config(data)
         elif args.action == "network-launch":
-            elevate_network(data)
+            elevate_action(data, "network-config")
+        elif args.action == "backup-launch":
+            elevate_action(data, "backup-ui")
+        elif args.action == "backup-ui":
+            backup_ui(data)
+        elif args.action in ("backup-create", "backup-export", "backup-restore"):
+            require_admin(data)
+            if args.action == "backup-restore" and not args.confirmed:
+                raise ValueError("Explicit confirmation of data restoration required.")
+            password = None
+            if args.action == "backup-export" or (
+                args.action == "backup-restore"
+                and args.backup_file is not None
+                and args.backup_file.suffix.lower() == ".cckb"
+            ):
+                password = decode_line(sys.stdin.buffer)
+            result = backup_operation(data, args.action, args.backup_file, password)
+            # Windows PowerShell UI must read output reliably, including Unicode paths.
+            print(json.dumps({"path": str(result)}, ensure_ascii=True))
         elif args.action == "launch":
             from webbrowser import open as open_browser
+
             # Even if HTTP is ready, require the registered task to be ours.
             from church_city_kids.production_network import load_settings
+
             settings = load_settings(ROOT)
             task("start", data)
             wait_healthy(settings=settings)
@@ -489,6 +769,15 @@ def main() -> int:
         elif args.action in ("network-config", "network-launch"):
             logging.exception("Network configuration failed.")
             message(str(exc), 0x10)
+        elif args.action in ("backup-launch", "backup-ui"):
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "Não foi possível abrir a manutenção. Solicite suporte.",
+                "Church City Kids — Backup",
+                0x10,
+            )
         elif args.action == "bootstrap-stdin":
             print("Administrator could not be created.", file=sys.stderr)
         else:

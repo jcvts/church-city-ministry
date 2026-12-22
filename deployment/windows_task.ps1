@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('preflight','protect','register','start','pause','resume','stop')]
+    [ValidateSet('preflight','protect','protect-live','register','start','pause','resume','stop')]
     [string]$Action,
     [Parameter(Mandatory = $true)][string]$AppDir,
     [Parameter(Mandatory = $true)][string]$DataDir,
@@ -102,6 +102,25 @@ switch ($Action) {
     'protect' {
         if ($null -ne $existing) { throw 'An existing server task must be removed first.' }
         Protect-Data
+    }
+    'protect-live' {
+        if ($null -eq $existing) { throw 'Server task not found.' }
+        Assert-Owned $existing
+        if ($existing.Enabled -or $existing.GetInstances(0).Count -gt 0) {
+            throw 'The server must be paused before protecting restored files.'
+        }
+        $expected = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ChurchCityKids'
+        if ([IO.Path]::GetFullPath($DataDir) -ne $expected) {
+            throw 'Unexpected production data directory.'
+        }
+        $root = Get-Item -LiteralPath $DataDir -Force
+        Assert-NoReparse $root
+        foreach ($name in @('church_city_kids.db','jwt_secret.key')) {
+            $item = Get-Item -LiteralPath (Join-Path $DataDir $name) -Force
+            Assert-NoReparse $item
+            if ($item.PSIsContainer) { throw 'Expected a data file.' }
+            $item.SetAccessControl((New-DataAcl $false))
+        }
     }
     'register' {
         if ($null -ne $existing) { throw 'An existing server task must be removed first.' }

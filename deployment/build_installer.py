@@ -11,11 +11,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from build_windows import RELEASE_VERSION
+
 ROOT = Path(__file__).resolve().parent
 VERSION = "7.1.1"
 URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
 SHA256 = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
-INSTALLER = "ChurchCityKids-Setup-0.1.0.exe"
+INSTALLER = f"ChurchCityKids-Setup-{RELEASE_VERSION}.exe"
 
 
 def digest(path: Path) -> str:
@@ -45,22 +47,23 @@ def build(output: Path) -> None:
         payload = scratch / "payload"
         with zipfile.ZipFile(staging) as archive:
             archive.extractall(payload)
-        for file in ("runtime/pythonw.exe", "tools/windows_runtime.py", "tools/windows_task.ps1"):
+        for file in ("runtime/pythonw.exe", "tools/windows_runtime.py", "tools/windows_task.ps1", "tools/windows_upgrade.py"):
             if not (payload / file).is_file():
                 raise RuntimeError(f"Missing installer payload: {file}")
         subprocess.run(
-            [str(compiler / "ISCC.exe"), f"/DPayload={payload}", f"/O{scratch}",
+            [str(compiler / "ISCC.exe"), f"/DPayload={payload}", f"/DUpgradeArchive={staging}",
+             f"/DReleaseVersion={RELEASE_VERSION}", f"/O{scratch}",
              str(ROOT / "installer.iss")], check=True, timeout=600,
         )
         # Smoke the actual EXE before publishing it.
         subprocess.run(
             [sys.executable, str(ROOT / "smoke_installer.py"),
              str(scratch / INSTALLER), str(payload)],
-            check=True, timeout=420,
+            check=True, timeout=1000,
         )
         shutil.copy2(scratch / INSTALLER, output / INSTALLER)
     (output / "installer-build.json").write_text(json.dumps({
-        "version": "0.1.0", "compiler": VERSION, "compiler_sha256": SHA256,
+        "version": RELEASE_VERSION, "compiler": VERSION, "compiler_sha256": SHA256,
         "staging_sha256": digest(staging), "installer_sha256": digest(output / INSTALLER),
         "distribution": "unsigned-internal-test",
     }, indent=2) + "\n", encoding="utf-8")

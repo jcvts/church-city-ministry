@@ -41,15 +41,15 @@ nenhuma política de máquina é alterada.
 O desinstalador desabilita e para a tarefa de forma controlada antes de remover
 os binários. Não remove a pasta de dados, banco, fotografias, histórico, chave
 JWT ou backups. Se o servidor não parar, aborta a desinstalação sem forçar o
-encerramento. Uma nova instalação não substitui uma anterior no mesmo diretório.
-Base existente de outra revisão é recusada, sem atualização automática.
+encerramento. Uma instalação existente é atualizada pelo procedimento controlado abaixo;
+uma instalação incompleta é recusada, preservando os dados.
 
 O assistente EXE nesta etapa é para instalação local por máquina. O modo
 demonstração do ZIP continua independente, com dados em
 %LocalAppData%\ChurchCityKids\Demo; configuração guiada desse modo e dados
 fictícios pertencem a I-U05. A escolha de modo no mesmo assistente ainda não
-está implementada. A atualização controlada pertence a I-U04/P-U05B;
-o acesso de outros computadores, HTTPS, firewall e backups são apresentados abaixo.
+está implementada. A atualização controlada (I-U04/P-U05B), o acesso de outros computadores,
+HTTPS, firewall e backups são apresentados abaixo.
 
 O teste do runner usa credenciais aleatórias sintéticas por stdin, verifica
 preservação do administrador, tarefa, login e desinstalação. Ainda é necessário
@@ -139,3 +139,53 @@ dados reais por mensagens ou e-mail. A ferramenta não sobrescreve exportações
 existentes. A homologação do diálogo gráfico, da restauração e de um backup
 em pendrive de um computador físico Windows ainda é necessária; use dados
 fictícios até concluí-la.
+
+## Atualização controlada (P-U05B / I-U04)
+
+Use o novo instalador EXE (a partir de 0.1.1) no computador central, fora do
+horário de atendimento. Não desinstale a versão anterior antes de atualizar.
+Feche as páginas do aplicativo em todos os dispositivos, avise os voluntários
+e faça também uma exportação criptografada para um dispositivo separado.
+
+- O instalador reconhece a pasta padrão existente, confirma a operação e
+  prepara o novo runtime separadamente. Não instala Python globalmente,
+  não solicita nova senha e não redefine o administrador.
+- O servidor é pausado de forma controlada. A cópia consistente do banco é
+  preservada em `ProgramData\ChurchCityKids\backups\upgrade\<id>\previous.db`.
+  As migrações são executadas em uma segunda cópia, nunca sobre o banco ativo.
+- A troca ocorre só após validação do banco e dos arquivos. As pastas de
+  código são substituídas integralmente (sem DLLs/arquivos antigos misturados).
+  Usuários, senhas, histórico, fotos, pagers, chave JWT, configuração de rede,
+  certificados e opções da tarefa de inicialização são preservados. A versão
+  anterior dos binários fica em `Program Files\ChurchCityKids-upgrade\previous`.
+  Backups de atualização permanecem protegidos e não são podados automaticamente.
+- Enquanto a nova versão é testada, as requisições de usuários recebem
+  indisponibilidade temporária. Se uma falha ocorrer, o instalador tenta
+  restaurar os binários e a cópia de segurança, reiniciar a versão anterior
+  e verificar sua saúde. Um registro persistente permite repetir a recuperação
+  se o processo for interrompido.
+- Se a atualização for interrompida, **não desinstale nem apague arquivos**.
+  Execute novamente o instalador: primeiro ele recupera a versão anterior,
+  depois informa que deve ser executado outra vez para atualizar. Se a
+  recuperação não concluir, mantenha o servidor parado e solicite suporte.
+  Consulte `ProgramData\ChurchCityKids\logs\upgrade.log`. Não envie
+  bancos de dados ou logs com dados de crianças a terceiros.
+- Versões anteriores não devem ser instaladas sobre versões novas. Para cada
+  novo pacote de atualização, incremente `RELEASE_VERSION` em
+  `deployment/build_windows.py`. O instalador recusa versões inferiores e
+  versões iguais de commits diferentes; uma revisão sem incremento não é
+  uma atualização válida. O instalador antigo (0.1.0) continua recusando
+  sobreposição.
+- O desinstalador atualizado remove os binários, a tarefa, os atalhos e a
+  configuração de rede da máquina, mas preserva o banco, as chaves privadas,
+  os backups (inclusive os de atualização) e os logs em ProgramData.
+  Não desinstala enquanto houver uma atualização pendente.
+
+O teste automatizado de Windows simula uma identidade de versão anterior
+sobre um runtime instalado, verifica rollback após falha de inicialização e
+volta a executar o EXE para atualizar. Testes separados exercitam migração
+para revisão nova e interrupções em diferentes fases. A homologação em
+Windows físico, inclusive atualização de uma instalação real 0.1.0,
+reinicialização/interrupção e acesso por outro dispositivo, ainda é necessária.
+Não confunda rollback automático de atualização malsucedida com um downgrade
+manual após novos atendimentos: esse downgrade não está habilitado.

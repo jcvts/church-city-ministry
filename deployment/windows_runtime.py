@@ -30,7 +30,9 @@ TASK = "ChurchCityKids-Server"
 MARKER = "managed-v1"
 
 
-def task(action: str, data: Path, *, autostart: bool = False) -> None:
+def task(
+    action: str, data: Path, *, autostart: bool = False, app_dir: Path | None = None
+) -> None:
     powershell = Path(os.environ["SystemRoot"]) / (
         "System32/WindowsPowerShell/v1.0/powershell.exe"
     )
@@ -45,7 +47,7 @@ def task(action: str, data: Path, *, autostart: bool = False) -> None:
         "-Action",
         action,
         "-AppDir",
-        str(ROOT),
+        str(app_dir or ROOT),
         "-DataDir",
         str(data),
     ]
@@ -73,14 +75,14 @@ def port_free(host: str = "127.0.0.1", port: int = PORT) -> None:
         sock.bind((host, port))
 
 
-def healthy(settings=None) -> bool:
+def healthy(settings=None, *, app_dir=None) -> bool:
     if settings is not None and settings.mode == "lan":
         from church_city_kids.production_network import client_context
 
         conn = http.client.HTTPSConnection(
             settings.host,
             settings.port,
-            context=client_context(ROOT, settings),
+            context=client_context(app_dir or ROOT, settings),
             timeout=2,
         )
     else:
@@ -99,10 +101,10 @@ def healthy(settings=None) -> bool:
         conn.close()
 
 
-def wait_healthy(timeout: float = 45, *, settings=None) -> None:
+def wait_healthy(timeout: float = 45, *, settings=None, app_dir=None) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if healthy(settings):
+        if healthy(settings, app_dir=app_dir):
             return
         time.sleep(0.4)
     raise RuntimeError("Servidor local nao respondeu. Consulte os logs.")
@@ -131,6 +133,36 @@ def bootstrap(data: Path) -> None:
         raise RuntimeError("Administrator already exists; credentials preserved.")
     if not admin_state(configure_database(data))[1]:
         raise RuntimeError("Administrator unavailable.")
+
+
+def pending_upgrade(app_dir=None):
+    return (app_dir or ROOT).parent / "ChurchCityKids-upgrade" / "pending.json"
+
+
+class UpgradeBoundary:
+    """Allow readiness probes but no public operations during a trial boot."""
+
+    def __init__(self, application, pending):
+        self.application = application
+        self.pending = pending
+
+    async def __call__(self, scope, receive, send):
+        if self.pending.exists():
+            if scope["type"] == "http" and (
+                scope["path"] != "/health" or scope["method"] != "GET"
+            ):
+                from starlette.responses import JSONResponse
+
+                await JSONResponse(
+                    {"detail": "Atualização em andamento. Aguarde."},
+                    status_code=503,
+                    headers={"Cache-Control": "no-store", "Retry-After": "15"},
+                )(scope, receive, send)
+                return
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1013})
+                return
+        await self.application(scope, receive, send)
 
 
 def serve(data: Path) -> None:
@@ -165,7 +197,7 @@ def serve(data: Path) -> None:
             from church_city_kids.api.main import app
 
             settings = load_settings(ROOT)
-            application = ProductionFrontend(app, frontend)
+            application = UpgradeBoundary(ProductionFrontend(app, frontend), pending_upgrade())
             tls = {}
             if settings.mode == "lan":
                 lan_call("check", settings)
@@ -317,6 +349,8 @@ def maintenance_lock(data):
     require_admin(data)
     # Serialize network reconfiguration, backup/restore and uninstall.
     with file_lock(data / "network-config.lock"):
+        if pending_upgrade().exists():
+            raise RuntimeError("Atualização interrompida. Execute novamente o instalador.")
         yield
 
 
@@ -662,6 +696,8 @@ def main() -> int:
     data = args.data_dir.absolute()
     try:
         if args.action == "prepare":
+            if pending_upgrade().exists():
+                raise RuntimeError("Recover the interrupted upgrade first.")
             # Refuse an existing task before touching any data.
             task("preflight", data)
             port_free()
@@ -752,6 +788,8 @@ def main() -> int:
             # Windows PowerShell UI must read output reliably, including Unicode paths.
             print(json.dumps({"path": str(result)}, ensure_ascii=True))
         elif args.action == "launch":
+            if pending_upgrade().exists():
+                raise RuntimeError("Recover the interrupted upgrade first.")
             from webbrowser import open as open_browser
 
             # Even if HTTP is ready, require the registered task to be ours.

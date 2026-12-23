@@ -18,6 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+RELEASE_VERSION = "0.1.1"
 PYTHON_VERSION = "3.14.11"
 PYTHON_EMBED_URL = (
     "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip"
@@ -230,6 +231,7 @@ def build() -> Path:
             "windows_task.ps1",
             "windows_lan.ps1",
             "windows_backup.ps1",
+            "windows_upgrade.py",
         ):
             shutil.copy2(source / "deployment" / filename, bundle / "tools" / filename)
         shutil.copy2(source / "deployment" / "README.md", bundle / "README.md")
@@ -237,6 +239,7 @@ def build() -> Path:
         metadata.update(
             {
                 "release_kind": "internal-test-staging",
+                "deployment_version": RELEASE_VERSION,
                 "python_embed_sha256": PYTHON_EMBED_SHA256,
                 "backend_lock_sha256": digest(backend / "uv.lock"),
                 "frontend_lock_sha256": digest(frontend / "package-lock.json"),
@@ -266,6 +269,18 @@ def build() -> Path:
             str(backend / "tests" / "test_production_backup.py"),
             cwd=temporary,
             timeout=120,
+        )
+        print("Testing offline upgrade transactions in private runtime...", flush=True)
+        run(
+            str(private_python), "-B",
+            str(source / "deployment" / "test_windows_upgrade.py"),
+            cwd=temporary, timeout=180,
+        )
+        print("Testing staged database migrations in private runtime...", flush=True)
+        run(
+            str(private_python), "-B",
+            str(backend / "tests" / "test_production_upgrade.py"),
+            cwd=temporary, timeout=180,
         )
         print("Testing the isolated staging package...", flush=True)
         run(

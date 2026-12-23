@@ -1,10 +1,16 @@
 ﻿#ifndef Payload
   #error Payload must point to the extracted staging bundle
 #endif
+#ifndef UpgradeArchive
+  #error UpgradeArchive must point to the verified staging ZIP
+#endif
+#ifndef ReleaseVersion
+  #error ReleaseVersion must be supplied by the release builder
+#endif
 [Setup]
 AppId={{E6D2FD1B-46F6-4ECE-A562-9AC016C5B4DF}
 AppName=Church City Kids
-AppVersion=0.1.0
+AppVersion={#ReleaseVersion}
 AppPublisher=Church City Arapiraca
 DefaultDirName={autopf}\ChurchCityKids
 DefaultGroupName=Church City Kids
@@ -19,9 +25,11 @@ CloseApplications=no
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
+ArchiveExtraction=enhanced/nopassword
+UninstallLogMode=append
 WizardStyle=modern
 LicenseFile={#Payload}\licenses\ChurchCityKids-LICENSE.txt
-OutputBaseFilename=ChurchCityKids-Setup-0.1.0
+OutputBaseFilename=ChurchCityKids-Setup-{#ReleaseVersion}
 UninstallDisplayName=Church City Kids
 SetupLogging=yes
 
@@ -33,9 +41,19 @@ Name: "autostart"; Description: "Iniciar o servidor automaticamente com o Window
 Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"
 
 [Files]
-Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#UpgradeArchive}"; Flags: dontcopy noencryption
+Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: CopyFreshFiles
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\frontend"
+Type: filesandordirs; Name: "{app}\licenses"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\tools"
+Type: files; Name: "{app}\README.md"
+Type: files; Name: "{app}\INSTALLER.md"
+Type: files; Name: "{app}\build.json"
+Type: filesandordirs; Name: "{autopf}\ChurchCityKids-upgrade"
 Type: files; Name: "{commonprograms}\Church City Kids\Backup e restauracao.lnk"
 Type: files; Name: "{commonprograms}\Church City Kids\Configurar rede.lnk"
 Type: files; Name: "{app}\network-settings.json"
@@ -45,17 +63,33 @@ Type: files; Name: "{commondesktop}\Church City Kids.lnk"
 Type: dirifempty; Name: "{commonprograms}\Church City Kids"
 
 [Run]
-Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" network-config --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Configurar acesso por rede privada (opcional)"; Flags: postinstall unchecked skipifsilent runascurrentuser; Check: SetupSucceeded
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" network-config --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Configurar acesso por rede privada (opcional)"; Flags: postinstall unchecked skipifsilent runascurrentuser; Check: FreshSetupSucceeded
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" launch --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Abrir Church City Kids"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: SetupSucceeded
 
 [Code]
 var
   SetupOK: Boolean;
+  UpgradeMode: Boolean;
   FailureMessage: String;
 
 function SetupSucceeded: Boolean;
 begin
   Result := SetupOK;
+end;
+
+function CopyFreshFiles: Boolean;
+begin
+  Result := not UpgradeMode;
+end;
+
+function FreshSetupSucceeded: Boolean;
+begin
+  Result := SetupOK and not UpgradeMode;
+end;
+
+function PendingUpgrade: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{autopf}\ChurchCityKids-upgrade\pending.json'));
 end;
 
 function DataDir: String;
@@ -81,13 +115,48 @@ begin
     Result := -1;
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectTasks) and
+    DirExists(ExpandConstant('{autopf}\ChurchCityKids'));
+end;
+
+procedure InitializeUpgrade; forward;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\ChurchCityKids')) <> 0 then
     Result := 'A instalação deve usar o diretório padrão.'
   else if DirExists(ExpandConstant('{app}')) then
-    Result := 'Já existe uma instalação ou uma tentativa anterior. Desinstale a versão anterior antes de continuar. Os dados devem ser preservados.';
+  begin
+    if not FileExists(ExpandConstant('{app}\unins000.exe')) then
+      Result := 'Instalação anterior incompleta. Preserve os dados e solicite suporte.'
+    else if not FileExists(DataDir + '\church_city_kids.db') then
+      Result := 'O banco anterior não foi localizado. Preserve os arquivos e solicite suporte.'
+    else
+    begin
+      UpgradeMode := True;
+      if not SetupOK then
+      begin
+        if not WizardSilent then
+          if MsgBox('A atualização vai interromper temporariamente a recepção. Faça isso fora do culto. Continuar?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+          begin
+            Result := 'Atualização cancelada.';
+            Exit;
+          end;
+        try
+          InitializeUpgrade;
+        except
+          SetupOK := False;
+        end;
+        if not SetupOK then Result := FailureMessage;
+      end;
+    end;
+  end
+  else if PendingUpgrade then
+    Result := 'Existe uma atualização interrompida. Preserve os arquivos e solicite suporte.';
+
 end;
 
 function HexUTF16(Value: String): String;
@@ -235,7 +304,7 @@ begin
   CreateShellLink(MenuDir + '\Backup e restauracao.lnk',
     'Criar, exportar e restaurar backups', Target, RuntimeArgs('backup-launch'),
     ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
-  if WizardIsTaskSelected('desktopicon') then
+  if not UpgradeMode and WizardIsTaskSelected('desktopicon') then
     CreateShellLink(ExpandConstant('{commondesktop}\Church City Kids.lnk'),
       'Abrir Church City Kids', Target, RuntimeArgs('launch'),
       ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
@@ -270,12 +339,43 @@ begin
   SetupOK := True;
 end;
 
+procedure InitializeUpgrade;
+var
+  StageDir, Args: String;
+  Status: Integer;
+begin
+  FailureMessage := 'A atualização não foi concluída. Consulte os logs em ' + DataDir + '\logs\upgrade.log. Não desinstale para tentar corrigir.';
+  StageDir := ExpandConstant('{tmp}\upgrade-payload');
+  ExtractTemporaryFile('ChurchCityKids-Windows-x64.zip');
+  if not ForceDirectories(StageDir) then Exit;
+  ExtractArchive(ExpandConstant('{tmp}\ChurchCityKids-Windows-x64.zip'), StageDir, '', True, nil);
+  Args := '-B "' + StageDir + '\tools\windows_upgrade.py" --app-dir "' +
+    ExpandConstant('{app}') + '" --data-dir "' + DataDir + '"';
+  WizardForm.StatusLabel.Caption := 'Preparando backup e atualização. Aguarde...';
+  if not Exec(StageDir + '\runtime\python.exe', Args, StageDir,
+    SW_HIDE, ewWaitUntilTerminated, Status) then Exit;
+  if Status = 2 then
+  begin
+    FailureMessage := 'A instalação anterior foi recuperada. Execute novamente este instalador para atualizar.';
+    Exit;
+  end;
+  if Status <> 0 then Exit;
+  FailureMessage := '';
+  SetupOK := True;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     try
-      InitializeRuntime;
+      if UpgradeMode then
+      begin
+        FailureMessage := 'O aplicativo foi atualizado, mas não foi possível criar os atalhos. Solicite suporte.';
+        CreateAppShortcuts;
+        FailureMessage := '';
+      end
+      else InitializeRuntime;
     except
       SetupOK := False;
       if FailureMessage = '' then
@@ -291,7 +391,10 @@ begin
   if (CurPageID = wpFinished) and not SetupOK then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Instalação incompleta';
-    WizardForm.FinishedLabel.Caption := FailureMessage + #13#10 + 'Desinstale antes de tentar novamente. Preserve os dados.';
+    if UpgradeMode then
+      WizardForm.FinishedLabel.Caption := FailureMessage + #13#10 + 'Preserve os dados e os backups.'
+    else
+      WizardForm.FinishedLabel.Caption := FailureMessage + #13#10 + 'Preserve os dados; solicite suporte antes de tentar novamente.';
     WizardForm.RunList.Visible := False;
   end;
 end;
@@ -305,6 +408,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    if PendingUpgrade then
+    begin
+      SuppressibleMsgBox('Atualização interrompida. Execute o instalador para recuperar a instalação antes de desinstalar.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
     if RunRuntime('stop-task', '') <> 0 then
     begin
       SuppressibleMsgBox('Não foi possível parar o servidor. A desinstalação foi cancelada para proteger os dados.', mbError, MB_OK, IDOK);

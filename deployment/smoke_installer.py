@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import ssl
 import subprocess
@@ -20,7 +21,7 @@ BASE = "http://127.0.0.1:8000"
 
 
 def run(*command: str, input_data: bytes | None = None, expected: int = 0) -> None:
-    result = subprocess.run(command, input=input_data, timeout=180, check=False)
+    result = subprocess.run(command, input=input_data, timeout=420, check=False)
     if result.returncode != expected:
         raise RuntimeError(f"Unexpected exit {result.returncode}; expected {expected}.")
 
@@ -296,12 +297,75 @@ def smoke(installer: Path, payload: Path) -> None:
         print(
             "PASS: encrypted backup, refusal, confirmed restore, session invalidation."
         )
-        # A second setup must refuse overwriting the installed runtime.
-        rerun = subprocess.run([str(installer), *flags], timeout=180)
-        assert rerun.returncode != 0
+        # Exercise the real update transaction using a simulated prior build
+        # identity. The actual schema migration is tested independently with an
+        # additional revision by test_production_upgrade.py.
+        build_path = app / "build.json"
+        new_build = json.loads((payload / "build.json").read_text(encoding="utf-8"))
+        legacy_build = {**new_build, "commit": "a" * 40}
+        legacy_build.pop("deployment_version", None)
+        build_path.write_text(json.dumps(legacy_build), encoding="utf-8")
+        obsolete = app / "app" / "legacy-only.txt"
+        obsolete.write_text("Old release only", encoding="utf-8")
+        journal = app.parent / "ChurchCityKids-upgrade"
+
+        def network_identity():
+            files = [app / "network-settings.json"]
+            for directory in (app / "network-public", data / "tls"):
+                if directory.exists():
+                    files.extend(item for item in directory.rglob("*") if item.is_file())
+            return {str(path): path.read_bytes() for path in files if path.is_file()}
+
+        identity_before = network_identity()
+        # Real rollback including file replacement, task stop/start and ACLs.
+        # This extracted payload has a broken frontend so readiness must fail.
+        broken = payload.parent / "broken-upgrade"
+        shutil.copytree(payload, broken)
+        for asset in (broken / "frontend" / "assets").glob("*.js"):
+            asset.unlink()
+        run(
+            str(broken / "runtime" / "python.exe"),
+            "-B",
+            str(broken / "tools" / "windows_upgrade.py"),
+            "--app-dir", str(app),
+            "--data-dir", str(data),
+            expected=1,
+        )
+        assert json.loads(build_path.read_text(encoding="utf-8")) == legacy_build
+        assert obsolete.is_file()
+        assert not (journal / "pending.json").exists()
+        assert json.loads((journal / "completed.json").read_text())["result"] == "rolled-back"
         assert snapshot(data) == before
+        assert network_identity() == identity_before
+        assert json_request(BASE, "/health") == {"status": "ok"}
+        assert json_request(BASE, "/api/admin/settings", token=fresh_token) == initial_settings
+        print("PASS: real failed update rolls back and preserves data and credentials.")
+
+        # The second setup EXE must update without requesting new credentials.
+        run(str(installer), *flags)
+        assert json.loads(build_path.read_text(encoding="utf-8")) == new_build
+        assert not obsolete.exists()
+        assert (journal / "previous" / "app" / "legacy-only.txt").is_file()
+        assert not (journal / "pending.json").exists()
+        assert json.loads((journal / "completed.json").read_text())["result"] == "updated"
+        assert len(list(data.glob("backups/upgrade/*/previous.db"))) >= 2
+        assert snapshot(data) == before
+        assert network_identity() == identity_before
+        assert json_request(BASE, "/health") == {"status": "ok"}
+        assert request(BASE, "/")
+        assert json_request(BASE, "/api/admin/settings", token=fresh_token) == initial_settings
+        print("PASS: actual installer update, previous runtime, checkpoint, data and login.")
+    except Exception:
+        # This is a disposable CI database; include the synthetic diagnostics
+        # for the next iteration, without exposing any production data.
+        log = data / "logs" / "upgrade.log"
+        if log.is_file():
+            print(log.read_text(encoding="utf-8", errors="replace")[-12000:])
+        raise
     finally:
-        if uninstaller.is_file():
+        if uninstaller.is_file() and not (
+            app.parent / "ChurchCityKids-upgrade" / "pending.json"
+        ).exists():
             run(str(uninstaller), *flags)
     for _ in range(60):
         if not app.exists():
@@ -309,6 +373,8 @@ def smoke(installer: Path, payload: Path) -> None:
         time.sleep(0.5)
     assert not app.exists(), "Installed files remained after uninstall."
     assert snapshot(data) == before, "Uninstall altered persistent credentials."
+    assert not (app.parent / "ChurchCityKids-upgrade").exists()
+    assert list(data.glob("backups/upgrade/*/previous.db")), "Upgrade backups were removed."
     assert (
         subprocess.run(
             ["schtasks.exe", "/query", "/tn", "ChurchCityKids-Server"],

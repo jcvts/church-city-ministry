@@ -342,7 +342,13 @@ def smoke(installer: Path, payload: Path) -> None:
         print("PASS: real failed update rolls back and preserves data and credentials.")
 
         # The second setup EXE must update without requesting new credentials.
-        run(str(installer), *flags)
+        setup_log = payload.parent / 'upgrade-setup.log'
+        try:
+            run(str(installer), *flags, f'/LOG={setup_log}')
+        except Exception:
+            if setup_log.is_file():
+                print(setup_log.read_text(encoding='utf-8-sig', errors='replace')[-20000:])
+            raise
         assert json.loads(build_path.read_text(encoding="utf-8")) == new_build
         assert not obsolete.exists()
         assert (journal / "previous" / "app" / "legacy-only.txt").is_file()

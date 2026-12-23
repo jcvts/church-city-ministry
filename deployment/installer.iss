@@ -148,6 +148,8 @@ begin
         try
           InitializeUpgrade;
         except
+          FailureMessage := FailureMessage + ' ' + GetExceptionMessage;
+          Log(FailureMessage);
           SetupOK := False;
         end;
         if not SetupOK then Result := FailureMessage;
@@ -346,14 +348,18 @@ var
 begin
   FailureMessage := 'A atualização não foi concluída. Consulte os logs em ' + DataDir + '\logs\upgrade.log. Não desinstale para tentar corrigir.';
   StageDir := ExpandConstant('{tmp}\upgrade-payload');
+  Log('Upgrade: extracting embedded ZIP');
   ExtractTemporaryFile('ChurchCityKids-Windows-x64.zip');
   if not ForceDirectories(StageDir) then Exit;
+  Log('Upgrade: extracting payload to ' + StageDir);
   ExtractArchive(ExpandConstant('{tmp}\ChurchCityKids-Windows-x64.zip'), StageDir, '', True, nil);
   Args := '-B "' + StageDir + '\tools\windows_upgrade.py" --app-dir "' +
     ExpandConstant('{app}') + '" --data-dir "' + DataDir + '"';
   WizardForm.StatusLabel.Caption := 'Preparando backup e atualização. Aguarde...';
+  Log('Upgrade: starting Python transaction');
   if not Exec(StageDir + '\runtime\python.exe', Args, StageDir,
     SW_HIDE, ewWaitUntilTerminated, Status) then Exit;
+  Log('Upgrade: Python exit code ' + IntToStr(Status));
   if Status = 2 then
   begin
     FailureMessage := 'A instalação anterior foi recuperada. Execute novamente este instalador para atualizar.';

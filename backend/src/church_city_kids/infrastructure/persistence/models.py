@@ -459,6 +459,28 @@ class PagerAssignmentModel(Base):
     )
 
 
+class MinistryProfileModel(Base):
+    __tablename__ = "ministry_profile"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_ministry_profile_singleton"),
+        CheckConstraint(
+            "length(trim(church_name)) BETWEEN 1 AND 120",
+            name="ck_ministry_profile_church_name",
+        ),
+        CheckConstraint(
+            "length(trim(ministry_name)) BETWEEN 1 AND 120",
+            name="ck_ministry_profile_ministry_name",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    church_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    ministry_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    setup_completed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+
+
 class MinistrySettingsModel(Base):
     __tablename__ = "ministry_settings"
     __table_args__ = (

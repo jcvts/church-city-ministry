@@ -21,6 +21,7 @@ from church_city_kids.api.dependencies import (
     require_admin,
     require_bearer_token,
 )
+from church_city_kids.api.ministry_setup import router as ministry_setup_router
 from church_city_kids.api.schemas import (
     AddChildGuardianBody,
     AddChildGuardianResponse,
@@ -514,6 +515,7 @@ app = FastAPI(
 
 
 app.include_router(volunteer_statistics_router)
+app.include_router(ministry_setup_router)
 
 
 @app.get("/health")

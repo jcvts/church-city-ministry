@@ -1,11 +1,17 @@
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import './App.css'
 import CheckIn from './CheckIn'
 import CreateService from './CreateService'
 import VolunteerSchedulePage from './VolunteerSchedulePage'
 import FamilyManagement from './FamilyManagement'
 import AdminPanel from './AdminPanel'
+import {
+  defaultMinistryProfile,
+  ministryRequest,
+  type MinistryProfile,
+  type MinistrySetupStatus,
+} from './ministryProfile'
 import { OwnPasswordPage } from './AdminManagement'
 import ServiceSelection, { type Service } from './ServiceSelection'
 import SessionSelection, { type Session } from './SessionSelection'
@@ -25,6 +31,22 @@ function App() {
   const [selectedService, setSelectedService] = useState<Service | null>(null)
   const [userRole, setUserRole] = useState<'admin' | 'volunteer' | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [initialAdminView, setInitialAdminView] = useState<'menu' | 'setup'>('menu')
+  const [profile, setProfile] = useState(defaultMinistryProfile)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    ministryRequest<MinistryProfile>('/api/ministry-profile', undefined, {
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted) setProfile(data)
+      })
+      .catch(() => {
+        // Keep the last known/default identity if the server is unavailable.
+      })
+    return () => controller.abort()
+  }, [accessToken])
   const [showOwnPassword, setShowOwnPassword] = useState(false)
   const [showCreateService, setShowCreateService] = useState(false)
   const [scheduleTarget, setScheduleTarget] = useState<{ serviceId?: string } | null>(null)
@@ -72,6 +94,25 @@ function App() {
         return
       }
 
+      if (data.role === 'admin') {
+        try {
+          const setup = await ministryRequest<MinistrySetupStatus>(
+            '/api/admin/initial-setup',
+            data.access_token,
+          )
+          setProfile({
+            church_name: setup.church_name,
+            ministry_name: setup.ministry_name,
+          })
+          if (!setup.setup_completed) {
+            setInitialAdminView('setup')
+            setShowSettings(true)
+          }
+        } catch {
+          // Setup is an orientation, not a prerequisite for authentication.
+          // The administrator can explicitly open it from the admin menu.
+        }
+      }
       setUserRole(data.role)
       setAccessToken(data.access_token)
       setPassword('')
@@ -136,6 +177,8 @@ if (accessToken) {
     return (
       <AdminPanel
         accessToken={accessToken}
+        initialView={initialAdminView}
+        onProfileChanged={setProfile}
         onBack={() => setShowSettings(false)}
       />
     )
@@ -172,6 +215,7 @@ if (accessToken) {
   return (
     <ServiceSelection
       accessToken={accessToken}
+      profile={profile}
       onSelectService={setSelectedService}
       onCreateService={() => setShowCreateService(true)}
       onOpenFamilies={() => setShowFamilies(true)}
@@ -179,7 +223,10 @@ if (accessToken) {
       onOwnPassword={() => setShowOwnPassword(true)}
       onOpenSettings={
         userRole === 'admin'
-          ? () => setShowSettings(true)
+          ? () => {
+              setInitialAdminView('menu')
+              setShowSettings(true)
+            }
           : undefined
       }
       onLogout={() => {
@@ -187,6 +234,7 @@ if (accessToken) {
         setUserRole(null)
         setSelectedService(null)
         setShowSettings(false)
+        setInitialAdminView('menu')
         setShowOwnPassword(false)
         setShowCreateService(false)
         setScheduleTarget(null)
@@ -210,7 +258,9 @@ if (accessToken) {
             className="login-logo"
           />
 
-          <h1 id="login-title">Bem-vindo ao Ministério Kids</h1>
+          <h1 id="login-title" className="ministry-identity">
+            Bem-vindo ao {profile.ministry_name}
+          </h1>
           <p>Entre para iniciar a recepção das crianças.</p>
         </header>
 
@@ -260,8 +310,8 @@ if (accessToken) {
           </button>
         </form>
 
-        <footer className="login-footer">
-          Church City Arapiraca
+        <footer className="login-footer ministry-identity">
+          {profile.church_name}
         </footer>
       </section>
     </main>

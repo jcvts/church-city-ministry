@@ -1,0 +1,22 @@
+.ministry-setup > .admin-muted {
+  margin: 0 0 24px;
+}
+
+.ministry-setup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+
+.ministry-setup-grid .service-card {
+  min-height: 108px;
+  text-align: left;
+}
+
+.ministry-setup-finish {
+  margin-top: 24px;
+}
+
+.ministry-identity {
+  overflow-wrap: anywhere;
+}

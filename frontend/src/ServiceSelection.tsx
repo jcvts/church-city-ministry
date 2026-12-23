@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { MinistryProfile } from './ministryProfile'
 
 type Service = {
   service_id: string
@@ -9,6 +10,7 @@ type Service = {
 
 type ServiceSelectionProps = {
   accessToken: string
+  profile: MinistryProfile
   onSelectService: (service: Service) => void
   onCreateService: () => void
   onOpenFamilies: () => void
@@ -34,6 +36,7 @@ function formatTime(value: string): string {
 
 export default function ServiceSelection({
   accessToken,
+  profile,
   onSelectService,
   onCreateService,
   onOpenFamilies,
@@ -115,6 +118,9 @@ export default function ServiceSelection({
       <section className="services-content">
         <div className="services-content-heading">
           <div>
+            <p className="ministry-identity">
+              {profile.church_name} · {profile.ministry_name}
+            </p>
             <h1>Cultos de hoje</h1>
             <p>Escolha o culto para iniciar a recepção das crianças.</p>
           </div>

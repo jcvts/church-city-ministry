@@ -8,10 +8,15 @@ import {
   VolunteerManagement,
 } from './AdminManagement'
 import './AdminPanel.css'
+import MinistrySetup from './MinistrySetup'
+import VolunteerSchedulePage from './VolunteerSchedulePage'
+import type { MinistryProfile, SetupSection } from './ministryProfile'
 
 type AdminPanelProps = {
   accessToken: string
   onBack: () => void
+  initialView: 'menu' | 'setup'
+  onProfileChanged: (profile: MinistryProfile) => void
 }
 
 type Settings = { pager_required: boolean }
@@ -25,6 +30,8 @@ type Pager = {
 
 type AdminView =
   | 'menu'
+  | 'setup'
+  | 'schedule'
   | 'users'
   | 'volunteers'
   | 'rooms'
@@ -430,8 +437,45 @@ function PagerInventory({ accessToken }: { accessToken: string }) {
   )
 }
 
-export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
-  const [view, setView] = useState<AdminView>('menu')
+export default function AdminPanel({
+  accessToken,
+  onBack,
+  initialView,
+  onProfileChanged,
+}: AdminPanelProps) {
+  const [view, setView] = useState<AdminView>(initialView)
+  const [returnView, setReturnView] = useState<'menu' | 'setup'>('menu')
+
+  function backToMenu() {
+    setView(returnView)
+    setReturnView('menu')
+  }
+
+  function openSetupSection(section: SetupSection) {
+    setReturnView('setup')
+    setView(section)
+  }
+
+  if (view === 'setup') {
+    return (
+      <MinistrySetup
+        accessToken={accessToken}
+        onBack={() => setView('menu')}
+        onOpenSection={openSetupSection}
+        onProfileChanged={onProfileChanged}
+        onComplete={onBack}
+      />
+    )
+  }
+
+  if (view === 'schedule') {
+    return (
+      <VolunteerSchedulePage
+        accessToken={accessToken}
+        onBack={backToMenu}
+      />
+    )
+  }
 
   if (view === 'volunteer-statistics') {
     return (
@@ -456,7 +500,7 @@ export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
     return (
       <RecurringServices
         accessToken={accessToken}
-        onBack={() => setView('menu')}
+        onBack={backToMenu}
       />
     )
   }
@@ -479,15 +523,27 @@ export default function AdminPanel({ accessToken, onBack }: AdminPanelProps) {
         />
         <button
           type="button"
-          onClick={view === 'menu' ? onBack : () => setView('menu')}
+          onClick={view === 'menu' ? onBack : backToMenu}
         >
-          {view === 'menu' ? 'Voltar aos cultos' : 'Voltar à administração'}
+          {view === 'menu'
+            ? 'Voltar aos cultos'
+            : returnView === 'setup'
+              ? 'Voltar à configuração do ministério'
+              : 'Voltar à administração'}
         </button>
       </header>
       <section className="services-content admin-content">
         <h1>{titles[view]}</h1>
         {view === 'menu' && (
           <div className="services-list admin-menu">
+            <button
+              className="service-card"
+              type="button"
+              onClick={() => setView('setup')}
+            >
+              <strong>Configuração do ministério</strong>
+              <span>Identificação e preparação para o culto.</span>
+            </button>
             <button
               className="service-card"
               type="button"

@@ -30,6 +30,7 @@ def test_migrations_create_expected_schema(tmp_path: Path) -> None:
         "children",
         "families",
         "guardians",
+        "ministry_profile",
         "ministry_settings",
         "pager_assignments",
         "pagers",

@@ -22,7 +22,7 @@ type LoginResponse = {
   role: 'admin' | 'volunteer'
 }
 
-function AppContent() {
+function AppContent({ isDemo }: { isDemo: boolean }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [accessToken, setAccessToken] = useState<string | null>(null)
@@ -264,6 +264,36 @@ if (accessToken) {
           <p>Entre para iniciar a recepção das crianças.</p>
         </header>
 
+        {isDemo && (
+          <div className="demo-login-help">
+            <p>Preencha os acessos iniciais da demonstração:</p>
+            <div className="demo-login-actions">
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => {
+                  setUsername('demo.admin')
+                  setPassword('ChurchCityDemo2026!')
+                  setError(null)
+                }}
+              >
+                Administrador
+              </button>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => {
+                  setUsername('demo.recepcao')
+                  setPassword('ChurchCityDemo2026!')
+                  setError(null)
+                }}
+              >
+                Recepção
+              </button>
+            </div>
+          </div>
+        )}
+
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="form-field">
             <label htmlFor="username">Usuário</label>
@@ -352,7 +382,7 @@ function App() {
           <span>Use apenas dados fictícios. Sem ligação com a recepção real.</span>
         </aside>
       )}
-      <AppContent />
+      <AppContent isDemo={isDemo} />
     </div>
   )
 }

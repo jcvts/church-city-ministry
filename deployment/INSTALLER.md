@@ -190,7 +190,7 @@ reinicialização/interrupção e acesso por outro dispositivo, ainda é necess�
 Não confunda rollback automático de atualização malsucedida com um downgrade
 manual após novos atendimentos: esse downgrade não está habilitado.
 
-## Demonstração local (0.1.2)
+## Demonstração local (0.1.3)
 
 O mesmo instalador pergunta se deseja instalar **Produção** (padrão) ou
 **Demonstração**. Em automação, use `/MODE=production` ou `/MODE=demo`.
@@ -208,13 +208,18 @@ Abra **Church City Kids Demonstracao** no menu Iniciar. Na primeira abertura,
 o próprio usuário do Windows recebe um ambiente independente, com 24 famílias,
 36 crianças, 48 responsáveis, quatro salas, 30 pagers, 12 voluntários e
 histórico fictício. Não há fotos, telefones nem importação do banco real.
-As senhas de `demo.admin` e `demo.recepcao` são geradas e exibidas nessa abertura.
-Anote-as; não são senhas da instalação real.
+Os usuários de demonstração são `demo.admin` (administrador) e
+`demo.recepcao` (recepção). Para ambos, a senha inicial pública de teste é
+`ChurchCityDemo2026!`. A tela de login da demonstração permite preencher
+as credenciais iniciais com um clique. Nunca use essa senha na produção.
+Uma demonstração existente de 0.1.2 mantém suas credenciais até que o próprio
+usuário confirme **Reiniciar dados de demonstracao**, que arquiva a base anterior.
 
 A faixa DEMONSTRAÇÃO aparece em todas as páginas. Não cadastre dados reais.
 Use **Encerrar demonstracao** para parar o servidor. A reinicialização dos dados
 exige confirmação explícita, arquiva somente a demonstração anterior na pasta
-do próprio usuário e gera novas credenciais e chave. A instalação real não
+do próprio usuário, restaura a senha inicial de teste e gera nova chave JWT.
+A instalação real não
 é usada por nenhuma dessas operações.
 
 Encerre todas as sessões da demonstração antes de atualizar/desinstalar.

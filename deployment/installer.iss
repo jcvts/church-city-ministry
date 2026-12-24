@@ -499,7 +499,7 @@ begin
   if (CurPageID = wpFinished) and SetupOK and IsDemoSetup then
   begin
     WizardForm.FinishedLabel.Caption :=
-      'Abra o atalho Church City Kids Demonstracao. Na primeira abertura serão criados dados fictícios e senhas exclusivas.';
+      'Abra o atalho Church City Kids Demonstracao. Na primeira abertura serão criados dados fictícios e acessos de demonstração.';
     WizardForm.RunList.Visible := False;
   end
   else if (CurPageID = wpFinished) and not SetupOK then

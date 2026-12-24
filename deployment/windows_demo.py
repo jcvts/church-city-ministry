@@ -178,14 +178,14 @@ def show_credentials(credentials):
     if credentials is None:
         return
     message(
-        "Anote estes acessos EXCLUSIVOS da demonstração. "
-        "As senhas não são armazenadas em texto livre.\n\n"
+        "Estes são os acessos iniciais EXCLUSIVOS da demonstração. "
+        "Não os use na produção.\n\n"
         f"Administrador\nUsuário: {ADMIN_USERNAME}\n"
         f"Senha: {credentials.admin_password}\n\n"
         f"Recepção\nUsuário: {VOLUNTEER_USERNAME}\n"
         f"Senha: {credentials.volunteer_password}\n\n"
-        "Use somente dados fictícios. Se esquecer os acessos, "
-        "o atalho de reinicialização gera novos dados e senhas.",
+        "Use somente dados fictícios. O atalho de reinicialização "
+        "recria os dados e restaura a senha inicial da demonstração.",
         0x40,
     )
 
@@ -288,8 +288,8 @@ def reset(data):
 
     if message(
         "Recriar todos os dados FICTÍCIOS da demonstração?\n\n"
-        "Os dados da demonstração atual serão arquivados e novos acessos serão "
-        "gerados. A instalação real não será alterada.",
+        "Os dados da demonstração atual serão arquivados e a senha inicial "
+        "será restaurada. A instalação real não será alterada.",
         0x24 | 0x100,  # Yes/No, default No
     ) != 6:
         return

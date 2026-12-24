@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "0.1.2"
+RELEASE_VERSION = "0.1.3"
 PYTHON_VERSION = "3.14.11"
 PYTHON_EMBED_URL = (
     "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip"

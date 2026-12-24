@@ -16,6 +16,7 @@ from church_city_kids.demo_environment import (
     prepare_demo,
     validate_demo,
 )
+from church_city_kids.infrastructure.security.passwords import PasswordHasher
 from church_city_kids.production import (
     APP_ROOT,
     DATABASE_NAME,
@@ -49,6 +50,8 @@ class DemoEnvironmentTests(unittest.TestCase):
         original_key = (self.real / KEY_NAME).read_bytes()
         credentials = prepare_demo(self.data, self.ini, today=self.today)
         assert credentials is not None
+        self.assertEqual(credentials.admin_password, "ChurchCityDemo2026!")
+        self.assertEqual(credentials.volunteer_password, "ChurchCityDemo2026!")
         database = validate_demo(self.data, self.ini)
         with closing(sqlite3.connect(database)) as db:
             for table, count in (
@@ -92,6 +95,16 @@ class DemoEnvironmentTests(unittest.TestCase):
                 dict(db.execute("SELECT username, role FROM users")),
                 {ADMIN_USERNAME: "admin", VOLUNTEER_USERNAME: "volunteer"},
             )
+            hasher = PasswordHasher()
+            for (password_hash,) in db.execute("SELECT password_hash FROM users"):
+                self.assertTrue(hasher.verify("ChurchCityDemo2026!", password_hash))
+                self.assertFalse(
+                    hasher.verify("incorrect-demo-password", password_hash)
+                )
+        with closing(sqlite3.connect(self.real / DATABASE_NAME)) as db:
+            row = db.execute("SELECT password_hash FROM users").fetchone()
+            assert row is not None
+            self.assertFalse(PasswordHasher().verify("ChurchCityDemo2026!", row[0]))
         initial_key = (self.data / KEY_NAME).read_bytes()
         self.assertNotEqual(initial_key, original_key)
         first = database.read_bytes()
@@ -116,7 +129,7 @@ class DemoEnvironmentTests(unittest.TestCase):
         self.assertEqual(database.read_bytes(), first)
         self.assertEqual((self.data / KEY_NAME).read_bytes(), initial_key)
         renewed = prepare_demo(self.data, self.ini, today=self.today, reset=True)
-        self.assertNotEqual(credentials, renewed)
+        self.assertEqual(credentials, renewed)
         self.assertNotEqual((self.data / KEY_NAME).read_bytes(), initial_key)
         (archive,) = self.data.parent.glob("Demo-before-reset-*")
         self.assertEqual((archive / DATABASE_NAME).read_bytes(), first)

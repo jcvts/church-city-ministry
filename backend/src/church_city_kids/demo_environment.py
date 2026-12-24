@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-import secrets
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -54,6 +53,8 @@ from church_city_kids.production_upgrade import migrate_snapshot
 DEMO_PORT = 8765
 ADMIN_USERNAME = "demo.admin"
 VOLUNTEER_USERNAME = "demo.recepcao"
+# Public test-only password; never use it in production.
+DEMO_INITIAL_PASSWORD = "ChurchCityDemo2026!"
 INSTANCE_FILE = "instance.id"
 
 SURNAMES = (
@@ -404,8 +405,8 @@ def _build(stage: Path, ini: Path, today: date) -> DemoCredentials:
         raise ValueError("Demonstration staging path already exists.")
     prepare_database(stage, ini)
     credentials = DemoCredentials(
-        admin_password=secrets.token_urlsafe(18),
-        volunteer_password=secrets.token_urlsafe(18),
+        admin_password=DEMO_INITIAL_PASSWORD,
+        volunteer_password=DEMO_INITIAL_PASSWORD,
     )
     database = stage / DATABASE_NAME
     engine = create_sqlite_engine(database)
@@ -448,7 +449,8 @@ def prepare_demo(
     """Call with the per-user control and server locks held.
 
     Existing demo data is never silently reseeded. Reset archives the previous
-    demo directory and rotates the credentials/key; production is refused.
+    demo directory, restores the initial demo password and rotates the JWT key.
+    Production is refused.
     """
     require_demo_directory(data)
     database = configure_database(data)

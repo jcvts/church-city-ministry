@@ -63,6 +63,10 @@ def smoke_demo(installer: Path, production: Path, data: Path, token: str, flags)
             [python, "-B", "-c", seed, str(private), str(demo / "app" / "alembic.ini")],
             encoding="utf-8", timeout=90,
         ))
+        assert credentials == {
+            "admin_password": "ChurchCityDemo2026!",
+            "volunteer_password": "ChurchCityDemo2026!",
+        }
         assert (private / "jwt_secret.key").read_bytes() != before[0]
         process = subprocess.Popen(
             [python, "-B", str(demo / "tools" / "windows_demo.py"), "serve"],
@@ -84,12 +88,17 @@ def smoke_demo(installer: Path, production: Path, data: Path, token: str, flags)
         assert request(base, "/")
         demo_admin = json_request(
             base, "/api/auth/login", method="POST",
-            body={"username": "demo.admin", "password": credentials["admin_password"]},
+            body={"username": "demo.admin", "password": "ChurchCityDemo2026!"},
         )["access_token"]
         json_request(
             base, "/api/auth/login", method="POST",
             body={"username": "demo.recepcao",
-                  "password": credentials["volunteer_password"]},
+                  "password": "ChurchCityDemo2026!"},
+        )
+        request(
+            BASE, "/api/auth/login", method="POST",
+            body={"username": "demo.admin", "password": "ChurchCityDemo2026!"},
+            expected=401,
         )
         request(base, "/api/admin/settings", token=token, expected=401)
         request(BASE, "/api/admin/settings", token=demo_admin, expected=401)

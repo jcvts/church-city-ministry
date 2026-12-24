@@ -17,6 +17,7 @@ DefaultGroupName=Church City Kids
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 UsePreviousAppDir=no
+UsePreviousLanguage=no
 UsePreviousTasks=no
 UsePreviousGroup=no
 PrivilegesRequired=admin

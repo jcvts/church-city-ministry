@@ -528,17 +528,22 @@ def elevate_action(data, action):
 
 
 def validate_production_backup(path):
-    from church_city_kids.production import admin_state, require_current_schema
+    from church_city_kids.production import (
+        admin_state, require_current_schema, require_database_environment,
+    )
     from church_city_kids.production_backup import validate_snapshot
 
     validate_snapshot(path)
     require_current_schema(path, INI)
+    require_database_environment(path, "production")
     if not admin_state(path)[1]:
         raise ValueError("O backup não possui um administrador ativo.")
 
 
 def backup_operation(data, action, path=None, password=None):
-    from church_city_kids.production import configure_database, require_key
+    from church_city_kids.production import (
+        configure_database, require_database_environment, require_key,
+    )
     from church_city_kids.production_backup import (
         encrypt_backup,
         manual_backup,
@@ -546,6 +551,7 @@ def backup_operation(data, action, path=None, password=None):
 
     with maintenance_lock(data):
         database = configure_database(data)
+        require_database_environment(database, "production")
         require_key(database)
         if action == "backup-create":
             return manual_backup(database, validate_production_backup)
@@ -710,11 +716,13 @@ def main() -> int:
                 admin_state,
                 configure_database,
                 require_current_schema,
+                require_database_environment,
                 require_key,
             )
 
             db = configure_database(data)
             require_current_schema(db, INI)
+            require_database_environment(db, "production")
             require_key(db)
             exists, active = admin_state(db)
             return 0 if active else (1 if exists else 10)

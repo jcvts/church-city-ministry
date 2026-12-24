@@ -62,6 +62,16 @@ def identity(profile: MinistryProfileModel) -> MinistryIdentity:
     )
 
 
+@router.get("/api/environment")
+def get_environment(
+    db: Annotated[Session, Depends(get_db_session)],
+) -> dict[str, str]:
+    mode = get_profile(db).environment
+    if mode not in ("production", "demo"):
+        raise HTTPException(status_code=503, detail="Invalid deployment environment")
+    return {"environment": mode}
+
+
 @router.get("/api/ministry-profile")
 def get_ministry_profile(
     db: Annotated[Session, Depends(get_db_session)],

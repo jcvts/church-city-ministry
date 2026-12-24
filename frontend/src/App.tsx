@@ -22,7 +22,7 @@ type LoginResponse = {
   role: 'admin' | 'volunteer'
 }
 
-function App() {
+function AppContent() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [accessToken, setAccessToken] = useState<string | null>(null)
@@ -315,6 +315,45 @@ if (accessToken) {
         </footer>
       </section>
     </main>
+  )
+}
+
+function App() {
+  const [isDemo, setIsDemo] = useState(
+    () => window.location.port === '8765' &&
+      ['127.0.0.1', 'localhost'].includes(window.location.hostname),
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    ministryRequest<{ environment: 'production' | 'demo' }>(
+      '/api/environment',
+      undefined,
+      { signal: controller.signal },
+    ).then((data) => {
+      if (!controller.signal.aborted) setIsDemo(data.environment === 'demo')
+    }).catch(() => {
+      // The installed demonstration also has a dedicated local port.
+    })
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    const previous = document.title
+    if (isDemo) document.title = 'Demonstração — Church City Kids'
+    return () => { document.title = previous }
+  }, [isDemo])
+
+  return (
+    <div className={isDemo ? 'demo-environment' : undefined}>
+      {isDemo && (
+        <aside className="demo-environment-banner" aria-label="Ambiente de demonstração">
+          <strong>DEMONSTRAÇÃO</strong>
+          <span>Use apenas dados fictícios. Sem ligação com a recepção real.</span>
+        </aside>
+      )}
+      <AppContent />
+    </div>
   )
 }
 

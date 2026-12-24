@@ -83,6 +83,23 @@ def require_current_schema(database: Path, alembic_ini: Path) -> None:
         )
 
 
+def require_database_environment(database: Path, expected: str) -> None:
+    """Fail closed on a mismatched, missing, or unrecognized environment marker."""
+    if expected not in ("production", "demo"):
+        raise ValueError("Unknown deployment environment.")
+    try:
+        with closing(
+            sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as connection:
+            rows = connection.execute(
+                "SELECT environment FROM ministry_profile WHERE id = 1"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise ValueError("Database environment could not be verified.") from exc
+    if rows != [(expected,)]:
+        raise ValueError("Database belongs to another environment.")
+
+
 def require_key(database: Path) -> None:
     from church_city_kids.infrastructure.security.config import (
         get_jwt_secret_key_from_file,
@@ -99,6 +116,7 @@ def prepare_database(data_dir: Path, alembic_ini: Path) -> bool:
     database = configure_database(data_dir)
     if database.exists():
         require_current_schema(database, alembic_ini)
+        require_database_environment(database, "production")
         require_key(database)
         return False
     if (database.parent / KEY_NAME).exists() or (database.parent / "backups").exists():
@@ -131,6 +149,7 @@ def prepare_database(data_dir: Path, alembic_ini: Path) -> bool:
         try:
             command.upgrade(config, "head")
             require_current_schema(staged, alembic_ini)
+            require_database_environment(staged, "production")
             with closing(
                 sqlite3.connect(staged.as_uri() + "?mode=ro", uri=True)
             ) as connection:
@@ -172,6 +191,7 @@ def bootstrap_initial_admin(
 
     database = configure_database(data_dir)
     require_current_schema(database, alembic_ini)
+    require_database_environment(database, "production")
     require_key(database)
     engine = create_sqlite_engine(database)
     try:
@@ -184,6 +204,7 @@ def bootstrap_initial_admin(
 def bootstrap_interactive(data_dir: Path, alembic_ini: Path) -> None:
     database = configure_database(data_dir)
     require_current_schema(database, alembic_ini)
+    require_database_environment(database, "production")
     require_key(database)
     exists, active = admin_state(database)
     if exists:
@@ -214,6 +235,7 @@ def require_ready(data_dir: Path, alembic_ini: Path, frontend_dir: Path) -> Path
     ):
         raise ValueError("Frontend and data directories must be separate.")
     require_current_schema(database, alembic_ini)
+    require_database_environment(database, "production")
     require_key(database)
     if not admin_state(database)[1]:
         raise ValueError("No active administrator. Run bootstrap-admin first.")

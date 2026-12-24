@@ -189,3 +189,40 @@ Windows físico, inclusive atualização de uma instalação real 0.1.0,
 reinicialização/interrupção e acesso por outro dispositivo, ainda é necessária.
 Não confunda rollback automático de atualização malsucedida com um downgrade
 manual após novos atendimentos: esse downgrade não está habilitado.
+
+## Demonstração local (0.1.2)
+
+O mesmo instalador pergunta se deseja instalar **Produção** (padrão) ou
+**Demonstração**. Em automação, use `/MODE=production` ou `/MODE=demo`.
+As duas instalações podem coexistir:
+
+| | Produção | Demonstração |
+|---|---|---|
+| Aplicativo | Program Files\ChurchCityKids | Program Files\ChurchCityKidsDemo |
+| Dados | ProgramData\ChurchCityKids | LocalAppData\ChurchCityKids\Demo |
+| Endereço local | http://127.0.0.1:8000 | http://127.0.0.1:8765 |
+| Inicialização | Tarefa Windows conforme configuração | Somente ao abrir o atalho |
+| Rede privada | Opcional | Não disponível |
+
+Abra **Church City Kids Demonstracao** no menu Iniciar. Na primeira abertura,
+o próprio usuário do Windows recebe um ambiente independente, com 24 famílias,
+36 crianças, 48 responsáveis, quatro salas, 30 pagers, 12 voluntários e
+histórico fictício. Não há fotos, telefones nem importação do banco real.
+As senhas de `demo.admin` e `demo.recepcao` são geradas e exibidas nessa abertura.
+Anote-as; não são senhas da instalação real.
+
+A faixa DEMONSTRAÇÃO aparece em todas as páginas. Não cadastre dados reais.
+Use **Encerrar demonstracao** para parar o servidor. A reinicialização dos dados
+exige confirmação explícita, arquiva somente a demonstração anterior na pasta
+do próprio usuário e gera novas credenciais e chave. A instalação real não
+é usada por nenhuma dessas operações.
+
+Encerre todas as sessões da demonstração antes de atualizar/desinstalar.
+A atualização copia os binários da demonstração; se a versão do esquema mudar,
+na abertura seguinte o ambiente migra uma cópia do banco, retendo o snapshot
+anterior. A desinstalação mantém os dados. O procedimento transacional de
+atualização/rollback da produção continua independente.
+
+Backups identificados como demonstração não podem ser restaurados na
+produção. O ambiente de demonstração não oferece o assistente de backup/restauração
+da produção nem inicialização automática, ou configuração de firewall/TLS.

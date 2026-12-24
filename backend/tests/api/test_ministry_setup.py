@@ -43,6 +43,7 @@ def test_ministry_setup_access_authorization_and_validation(
     public = client.get(PROFILE)
     assert public.status_code == 200
     assert public.json() == IDENTITY
+    assert client.get("/api/environment").json() == {"environment": "production"}
 
     for headers, expected in (({}, 401), (volunteer, 403)):
         assert client.get(SETUP, headers=headers).status_code == expected
@@ -60,6 +61,7 @@ def test_ministry_setup_access_authorization_and_validation(
         {**IDENTITY, "ministry_name": "x" * 121},
         {**IDENTITY, "setup_completed": True},
         {**IDENTITY, "pager_required": False},
+        {**IDENTITY, "environment": "demo"},
         {"church_name": "Igreja"},
     ):
         assert (

@@ -464,6 +464,10 @@ class MinistryProfileModel(Base):
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_ministry_profile_singleton"),
         CheckConstraint(
+            "environment IN ('production', 'demo')",
+            name="ck_ministry_profile_environment",
+        ),
+        CheckConstraint(
             "length(trim(church_name)) BETWEEN 1 AND 120",
             name="ck_ministry_profile_church_name",
         ),
@@ -476,6 +480,9 @@ class MinistryProfileModel(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     church_name: Mapped[str] = mapped_column(String(120), nullable=False)
     ministry_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    environment: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="production", server_default="production"
+    )
     setup_completed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )

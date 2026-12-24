@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "0.1.1"
+RELEASE_VERSION = "0.1.2"
 PYTHON_VERSION = "3.14.11"
 PYTHON_EMBED_URL = (
     "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip"
@@ -232,6 +232,7 @@ def build() -> Path:
             "windows_lan.ps1",
             "windows_backup.ps1",
             "windows_upgrade.py",
+            "windows_demo.py",
         ):
             shutil.copy2(source / "deployment" / filename, bundle / "tools" / filename)
         shutil.copy2(source / "deployment" / "README.md", bundle / "README.md")
@@ -280,6 +281,12 @@ def build() -> Path:
         run(
             str(private_python), "-B",
             str(backend / "tests" / "test_production_upgrade.py"),
+            cwd=temporary, timeout=180,
+        )
+        print("Testing isolated demonstration data in private runtime...", flush=True)
+        run(
+            str(private_python), "-B",
+            str(backend / "tests" / "test_demo_environment.py"),
             cwd=temporary, timeout=180,
         )
         print("Testing the isolated staging package...", flush=True)

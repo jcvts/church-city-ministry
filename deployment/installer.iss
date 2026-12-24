@@ -8,15 +8,17 @@
   #error ReleaseVersion must be supplied by the release builder
 #endif
 [Setup]
-AppId={{E6D2FD1B-46F6-4ECE-A562-9AC016C5B4DF}
+AppId={code:SelectedAppId}
 AppName=Church City Kids
 AppVersion={#ReleaseVersion}
 AppPublisher=Church City Arapiraca
-DefaultDirName={autopf}\ChurchCityKids
+DefaultDirName={code:SelectedAppDir}
 DefaultGroupName=Church City Kids
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 UsePreviousAppDir=no
+UsePreviousTasks=no
+UsePreviousGroup=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -30,14 +32,14 @@ UninstallLogMode=append
 WizardStyle=modern
 LicenseFile={#Payload}\licenses\ChurchCityKids-LICENSE.txt
 OutputBaseFilename=ChurchCityKids-Setup-{#ReleaseVersion}
-UninstallDisplayName=Church City Kids
+UninstallDisplayName={code:SelectedDisplayName}
 SetupLogging=yes
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Iniciar o servidor automaticamente com o Windows"
+Name: "autostart"; Description: "Iniciar o servidor automaticamente com o Windows"; Check: IsProductionSetup
 Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"
 
 [Files]
@@ -53,14 +55,20 @@ Type: filesandordirs; Name: "{app}\tools"
 Type: files; Name: "{app}\README.md"
 Type: files; Name: "{app}\INSTALLER.md"
 Type: files; Name: "{app}\build.json"
-Type: filesandordirs; Name: "{autopf}\ChurchCityKids-upgrade"
-Type: files; Name: "{commonprograms}\Church City Kids\Backup e restauracao.lnk"
-Type: files; Name: "{commonprograms}\Church City Kids\Configurar rede.lnk"
+Type: filesandordirs; Name: "{autopf}\ChurchCityKids-upgrade"; Check: IsProductionUninstall
+Type: files; Name: "{commonprograms}\Church City Kids\Backup e restauracao.lnk"; Check: IsProductionUninstall
+Type: files; Name: "{commonprograms}\Church City Kids\Configurar rede.lnk"; Check: IsProductionUninstall
 Type: files; Name: "{app}\network-settings.json"
 Type: filesandordirs; Name: "{app}\network-public"
-Type: files; Name: "{commonprograms}\Church City Kids\Church City Kids.lnk"
-Type: files; Name: "{commondesktop}\Church City Kids.lnk"
-Type: dirifempty; Name: "{commonprograms}\Church City Kids"
+Type: files; Name: "{commonprograms}\Church City Kids\Church City Kids.lnk"; Check: IsProductionUninstall
+Type: files; Name: "{commondesktop}\Church City Kids.lnk"; Check: IsProductionUninstall
+Type: dirifempty; Name: "{commonprograms}\Church City Kids"; Check: IsProductionUninstall
+
+[Icons]
+Name: "{commonprograms}\Church City Kids Demonstracao\Abrir demonstracao"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_demo.py"" launch"; WorkingDir: "{app}"; Check: IsDemoSetup
+Name: "{commonprograms}\Church City Kids Demonstracao\Encerrar demonstracao"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_demo.py"" stop"; WorkingDir: "{app}"; Check: IsDemoSetup
+Name: "{commonprograms}\Church City Kids Demonstracao\Reiniciar dados de demonstracao"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_demo.py"" reset"; WorkingDir: "{app}"; Check: IsDemoSetup
+Name: "{commondesktop}\Church City Kids Demonstracao"; Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_demo.py"" launch"; WorkingDir: "{app}"; Tasks: desktopicon; Check: IsDemoSetup
 
 [Run]
 Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\tools\windows_runtime.py"" network-config --data-dir ""{commonappdata}\ChurchCityKids"""; WorkingDir: "{app}"; Description: "Configurar acesso por rede privada (opcional)"; Flags: postinstall unchecked skipifsilent runascurrentuser; Check: FreshSetupSucceeded
@@ -71,10 +79,85 @@ var
   SetupOK: Boolean;
   UpgradeMode: Boolean;
   FailureMessage: String;
+  DemoMode: Boolean;
+  DemoMutexCreated: Boolean;
+
+function IsDemoSetup: Boolean;
+begin
+  Result := DemoMode or (CompareText(ExpandConstant('{param:MODE|}'), 'demo') = 0);
+end;
+
+function IsProductionSetup: Boolean;
+begin
+  Result := not IsDemoSetup;
+end;
+
+function SelectedAppId(Param: String): String;
+begin
+  if IsDemoSetup then
+    Result := '{C1B4AECD-08D9-41D6-B15F-6C1EA2B32C89}'
+  else
+    Result := '{E6D2FD1B-46F6-4ECE-A562-9AC016C5B4DF}';
+end;
+
+function SelectedAppDir(Param: String): String;
+begin
+  if IsDemoSetup then
+    Result := ExpandConstant('{autopf}\ChurchCityKidsDemo')
+  else
+    Result := ExpandConstant('{autopf}\ChurchCityKids');
+end;
+
+function SelectedDisplayName(Param: String): String;
+begin
+  if IsDemoSetup then Result := 'Church City Kids - Demonstracao'
+  else Result := 'Church City Kids';
+end;
+
+function IsProductionUninstall: Boolean;
+begin
+  Result := CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\ChurchCityKids')) = 0;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Mode: String;
+  Choice: Integer;
+begin
+  Result := False;
+  Mode := Lowercase(ExpandConstant('{param:MODE|}'));
+  if Mode = 'demo' then DemoMode := True
+  else if Mode = 'production' then DemoMode := False
+  else if Mode <> '' then
+  begin
+    SuppressibleMsgBox('Modo de instalação inválido.', mbError, MB_OK, IDOK);
+    Exit;
+  end
+  else if not WizardSilent then
+  begin
+    Choice := MsgBox('Escolha o ambiente:' + #13#10 + #13#10 +
+      'Sim: Produção (uso real da recepção, recomendado).' + #13#10 +
+      'Não: Demonstração (dados fictícios, ambiente separado).' + #13#10 +
+      'Cancelar: sair do instalador.', mbConfirmation, MB_YESNOCANCEL);
+    if Choice = IDCANCEL then Exit;
+    DemoMode := Choice = IDNO;
+  end;
+  Result := True;
+end;
+
+function AcquireDemoMaintenance: Boolean;
+begin
+  if not DemoMutexCreated then
+  begin
+    CreateMutex('Global\ChurchCityKidsDemoInstalling');
+    DemoMutexCreated := True;
+  end;
+  Result := not CheckForMutexes('Global\ChurchCityKidsDemoRunning');
+end;
 
 function SetupSucceeded: Boolean;
 begin
-  Result := SetupOK;
+  Result := SetupOK and not IsDemoSetup;
 end;
 
 function CopyFreshFiles: Boolean;
@@ -84,7 +167,7 @@ end;
 
 function FreshSetupSucceeded: Boolean;
 begin
-  Result := SetupOK and not UpgradeMode;
+  Result := SetupOK and not UpgradeMode and not IsDemoSetup;
 end;
 
 function PendingUpgrade: Boolean;
@@ -117,7 +200,7 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = wpSelectTasks) and
+  Result := not IsDemoSetup and (PageID = wpSelectTasks) and
     DirExists(ExpandConstant('{autopf}\ChurchCityKids'));
 end;
 
@@ -126,6 +209,17 @@ procedure InitializeUpgrade; forward;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if IsDemoSetup then
+  begin
+    if CompareText(ExpandConstant('{app}'), SelectedAppDir('')) <> 0 then
+      Result := 'A demonstração deve usar o diretório padrão.'
+    else if not AcquireDemoMaintenance then
+      Result := 'Encerre a demonstração em todas as sessões do Windows e tente novamente.'
+    else if DirExists(ExpandConstant('{app}')) and
+      not FileExists(ExpandConstant('{app}\unins000.exe')) then
+      Result := 'Instalação anterior incompleta. Preserve os dados e solicite suporte.';
+    Exit;
+  end;
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\ChurchCityKids')) <> 0 then
     Result := 'A instalação deve usar o diretório padrão.'
   else if DirExists(ExpandConstant('{app}')) then
@@ -375,7 +469,14 @@ begin
   if CurStep = ssPostInstall then
   begin
     try
-      if UpgradeMode then
+      if IsDemoSetup then
+      begin
+        SetupOK := FileExists(ExpandConstant('{app}\tools\windows_demo.py')) and
+          FileExists(ExpandConstant('{app}\runtime\pythonw.exe')) and
+          FileExists(ExpandConstant('{app}\frontend\index.html'));
+        if not SetupOK then FailureMessage := 'Instalação de demonstração incompleta.';
+      end
+      else if UpgradeMode then
       begin
         FailureMessage := 'O aplicativo foi atualizado, mas não foi possível criar os atalhos. Solicite suporte.';
         CreateAppShortcuts;
@@ -394,7 +495,13 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and not SetupOK then
+  if (CurPageID = wpFinished) and SetupOK and IsDemoSetup then
+  begin
+    WizardForm.FinishedLabel.Caption :=
+      'Abra o atalho Church City Kids Demonstracao. Na primeira abertura serão criados dados fictícios e senhas exclusivas.';
+    WizardForm.RunList.Visible := False;
+  end
+  else if (CurPageID = wpFinished) and not SetupOK then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Instalação incompleta';
     if UpgradeMode then
@@ -414,6 +521,16 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    if CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\ChurchCityKidsDemo')) = 0 then
+    begin
+      if not AcquireDemoMaintenance then
+      begin
+        SuppressibleMsgBox('Encerre a demonstração antes de desinstalar.', mbError, MB_OK, IDOK);
+        Abort;
+      end;
+      Exit;
+    end;
+    if not IsProductionUninstall then Abort;
     if PendingUpgrade then
     begin
       SuppressibleMsgBox('Atualização interrompida. Execute o instalador para recuperar a instalação antes de desinstalar.', mbError, MB_OK, IDOK);

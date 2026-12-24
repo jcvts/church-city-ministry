@@ -12,11 +12,14 @@ from church_city_kids.production import (
     admin_state,
     migration_config,
     require_current_schema,
+    require_database_environment,
 )
 from church_city_kids.production_backup import validate_snapshot
 
 
-def migrate_snapshot(snapshot: Path, ini: Path) -> None:
+def migrate_snapshot(
+    snapshot: Path, ini: Path, *, environment: str = "production"
+) -> None:
     """Only forward migrations on a standalone, disposable backup copy."""
     from alembic import command
     from alembic.script import ScriptDirectory
@@ -56,6 +59,7 @@ def migrate_snapshot(snapshot: Path, ini: Path) -> None:
         if current[0] != heads[0]:
             command.upgrade(config, "head")
         require_current_schema(snapshot, ini)
+        require_database_environment(snapshot, environment)
         with closing(sqlite3.connect(snapshot)) as db:
             if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
                 raise ValueError("Migration candidate is busy.")

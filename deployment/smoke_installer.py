@@ -36,6 +36,87 @@ def snapshot(data: Path) -> tuple[bytes, list]:
     return (data / "jwt_secret.key").read_bytes(), users
 
 
+def smoke_demo(installer: Path, production: Path, data: Path, token: str, flags):
+    """Exercise the second installation identity without a desktop in CI."""
+    demo = production.with_name("ChurchCityKidsDemo")
+    private = Path(os.environ["LOCALAPPDATA"]) / "ChurchCityKids" / "Demo"
+    if demo.exists() or private.exists():
+        raise RuntimeError("Refusing to use existing demonstration data.")
+    before = snapshot(data)
+    base = "http://127.0.0.1:8765"
+    demo_uninstall = demo / "unins000.exe"
+    process = None
+    try:
+        run(str(installer), *flags, "/MODE=demo")
+        assert (demo / "tools" / "windows_demo.py").is_file()
+        assert not private.exists(), "Elevated installer created per-user data."
+        assert snapshot(data) == before
+        python = str(demo / "runtime" / "python.exe")
+        seed = (
+            "from dataclasses import asdict; from pathlib import Path; "
+            "import json,sys; "
+            "from church_city_kids.demo_environment import prepare_demo; "
+            "result=prepare_demo(Path(sys.argv[1]),Path(sys.argv[2])); "
+            "print(json.dumps(asdict(result)))"
+        )
+        credentials = json.loads(subprocess.check_output(
+            [python, "-B", "-c", seed, str(private), str(demo / "app" / "alembic.ini")],
+            encoding="utf-8", timeout=90,
+        ))
+        assert (private / "jwt_secret.key").read_bytes() != before[0]
+        process = subprocess.Popen(
+            [python, "-B", str(demo / "tools" / "windows_demo.py"), "serve"],
+            cwd=demo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError("Demonstration server exited.")
+            try:
+                if json_request(base, "/health") == {"status": "ok"}:
+                    break
+            except (OSError, RuntimeError):
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("Demonstration server not ready.")
+        assert json_request(base, "/api/environment") == {"environment": "demo"}
+        assert json_request(BASE, "/api/environment") == {"environment": "production"}
+        assert request(base, "/")
+        demo_admin = json_request(
+            base, "/api/auth/login", method="POST",
+            body={"username": "demo.admin", "password": credentials["admin_password"]},
+        )["access_token"]
+        json_request(
+            base, "/api/auth/login", method="POST",
+            body={"username": "demo.recepcao",
+                  "password": credentials["volunteer_password"]},
+        )
+        request(base, "/api/admin/settings", token=token, expected=401)
+        request(BASE, "/api/admin/settings", token=demo_admin, expected=401)
+        assert json_request(base, "/api/admin/settings", token=demo_admin)
+        assert snapshot(data) == before
+    finally:
+        if process is not None:
+            (private.parent / ".demo-stop.request").write_text("stop", encoding="ascii")
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=15)
+        if demo_uninstall.is_file():
+            run(str(demo_uninstall), *flags)
+    for _ in range(60):
+        if not demo.exists():
+            break
+        time.sleep(0.5)
+    assert not demo.exists()
+    assert private.is_dir(), "Demo uninstall removed demonstration data."
+    assert production.is_dir() and snapshot(data) == before
+    assert json_request(BASE, "/health") == {"status": "ok"}
+    assert json_request(BASE, "/api/admin/settings", token=token)
+    print("PASS: isolated demo setup, authentication, coexisting server and uninstall.")
+
+
 def smoke(installer: Path, payload: Path) -> None:
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("This smoke must run on a disposable GitHub Windows runner.")
@@ -361,6 +442,7 @@ def smoke(installer: Path, payload: Path) -> None:
         assert request(BASE, "/")
         assert json_request(BASE, "/api/admin/settings", token=fresh_token) == initial_settings
         print("PASS: actual installer update, previous runtime, checkpoint, data and login.")
+        smoke_demo(installer, app, data, fresh_token, flags)
     except Exception:
         # This is a disposable CI database; include the synthetic diagnostics
         # for the next iteration, without exposing any production data.
